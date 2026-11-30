@@ -1,0 +1,3 @@
+[submodule "lacon"]
+	path = lacon
+	url = git@github.com:strijar/lacon.git
