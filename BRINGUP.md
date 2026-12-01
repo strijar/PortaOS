@@ -1,7 +1,7 @@
 # PortaOS — сборка и проверка H4M
 
 Актуально на 1 декабря 2026. Lacon закреплён gitlink на **2aea2b8**;
-незакоммиченных изменений библиотеки нет. M0/M1/M2 RAM завершены, текущий этап — M2/XIP.
+незакоммиченных изменений библиотеки нет. M0/M1/M2 RAM завершены, текущий этап — M3 (SD/FAT read-only).
 Владелец подтвердил изображение двух статичных тестов M1, работу входов и
 аппаратные результаты оптимизаций ниже. Последующие пересборки статичных
 образов проверены программно; отдельного нового аппаратного прогона для них нет.
@@ -13,87 +13,35 @@ CPLD проект не программирует.
 Образы не предназначены для HackRF r9 или PRALINE. Тип TN/IPS и точная ревизия
 панели/CPLD отдельно не подтверждены.
 
-## Текущая сборка и запись: только M2/XIP
+## Текущая сборка и запись: M3 SD/FAT
 
-Единственный рабочий каталог — `build/`, образ для записи —
-**`build/portaos_input_xip.bin`**. XIP, FAST_SPIFI и RAM_HOT_CODE включены
-по умолчанию. После проверки двух шрифтов MEMORY_DIAGNOSTICS возвращён в OFF,
-CACHE_DIAGNOSTICS также выключен.
-Новые каталоги для вариантов не создаём. Старые build-каталоги, включая
-readback-файлы владельца, перенесены в `/tmp/portaos-build-archive-xl2anh3g`.
-Исторические названия ниже обозначают прошлые измерения, не текущие пути.
+Единственный образ — **build/portaos_sd_xip.bin**, 59320 B. M3 включён
+по умолчанию; MEMORY_DIAGNOSTICS/CACHE_DIAGNOSTICS выключены. M2 artifacts
+перенесены в /tmp/portaos-m2-artifacts-m8qunng6. Новые build-каталоги не создаём.
 
 ```sh
 export PATH=$HOME/toolchain/xpack-arm-none-eabi-gcc-15.2.1-1.1/bin:$PATH
-cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake -DPORTAOS_MEMORY_DIAGNOSTICS=OFF -DPORTAOS_XIP_CACHE_DIAGNOSTICS=OFF
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake -DPORTAOS_SD_BROWSER=ON -DPORTAOS_MEMORY_DIAGNOSTICS=OFF -DPORTAOS_XIP_CACHE_DIAGNOSTICS=OFF
 cmake --build build -j4
-```
-
-Владелец подтвердил timing-вариант: S15/O16/F11 и D5/L3/P13 ms,
-то есть измеренный refresh 42 ms. Press/release не уточнён. На диагностическом
-XIP-образе владелец сообщил **Heap 4876 B, Stack 3580 B**. Heap совпадает с
-RAM, Stack на 64 B больше ранее сообщённых RAM 3516 B; одинаковый сценарий
-нагрузки отдельно не подтверждён. До резервов остаётся 11508 B heap и
-4612 B stack. Резервы 16 KiB/8 KiB не уменьшены; watermark — оценка,
-не гарантия от переполнения. Основная проверка XIP пройдена в этом объёме.
-
-Сейчас build/portaos_input_xip.bin содержит **новые JetBrains Mono 16/12 px**:
-16 px для основного текста и кнопки Select, 12 px для диагностики. В исходных
-экспортах есть ASCII и знак градуса, но нет кириллицы. Полный framebuffer и
-LVGL runtime не добавлены; Lacon не изменён. Старые измерения выше относятся
-к Montserrat 28. Владелец подтвердил читаемость нового экрана: «Смотрится
-хорошо», S8/O16/F11 ms, то есть 35 ms на измеренный refresh. S уменьшилось
-на 7 ms, O/F прежние; press/release не уточнён. Владелец также сообщил
-Heap 4040 B / Stack 3548 B: на 836/32 B меньше Montserrat 28. До резервов
-остаётся 12344/4644 B соответственно; резервы не уменьшены. Stack watermark
-остаётся оценкой глубины записей, а не гарантией от переполнения.
-
-Текущий образ снова показывает **S/O/F**. ELF/BIN **101380/54536 B**.
-Flash vectors/text/exidx: 320/45740/8 B; SRAM0 ramfunc: 8368 B;
-SRAM1 data/bss/heap/stack: 96/4040/16384/8192 B, всего с резервами
-28712 B. Перед .data — 4 B выравнивания; копии ramfunc/data также во Flash.
-Диагностический вариант имел ELF/BIN 101740/54640 B и SRAM1 28720 B.
-10 host-тестов (включая все 192 глифа и partial/full отрисовку), 3 DFU- и
-3 XIP-теста прошли. Векторы/границы linker проверены сборкой.
-Исходники и воспроизводимое преобразование — [fonts/README.md](fonts/README.md).
-Изменены CMakeLists.txt, system/main.cpp, system/input_test.cpp,
-system/input_screen.hpp, host-tests/CMakeLists.txt, test_refresh.cpp,
-profile_refresh.cpp и документация; добавлены fonts/fonts.hpp, две native
-таблицы .cpp, tools/convert_fonts.py и tools/test_fonts.cpp.
-
-Reference: [ChibiOS stack fill](../portapack-mayhem.strijar/firmware/chibios/os/kernel/include/chdebug.h),
-[HackRF memory map](../portapack-mayhem.strijar/hackrf/firmware/common/LPC4320_M4_memory.ld),
-[PortaOS runtime](platform/lpc4320/runtime.cpp),
-[startup](platform/lpc4320/startup.S). Алгоритм диагностики не изменён;
-его ограничения описаны в разделе «Диагностика памяти M2» ниже.
-
-Для повторного замера памяти, если понадобится, в том же каталоге:
-
-```sh
-cmake -S . -B build -DPORTAOS_MEMORY_DIAGNOSTICS=ON
-cmake --build build -j4
-```
-
-Когда потребуется записать следующий образ: войти в ROM DFU и загрузить
-проверенный HackRF USB firmware в RAM. После этого до записи не делать reset.
-Запись стирает Flash целиком: сохранить исходный backup перед первой записью.
-PortaOS не реализует HackRF USB API; агент Flash не записывает.
-
-```sh
+# Войти в ROM DFU и временно запустить проверенный HackRF USB firmware:
 dfu-util --device 1fc9:000c --alt 0 --download /path/to/known-good-hackrf-one.dfu
-# Один раз сохранить исходную Flash, если backup ещё не сделан:
-test -e hackrf-before-portaos.bin || hackrf_spiflash -a 0 -l 1048576 -r hackrf-before-portaos.bin
-# После сохранения backup:
-hackrf_spiflash -w build/portaos_input_xip.bin
-# Читаем целыми страницами, сравниваем ровно размер текущего BIN:
-portaos_image_bytes=$(wc -c < build/portaos_input_xip.bin)
+# Без промежуточного reset; исходный backup должен быть сохранён:
+hackrf_spiflash -w build/portaos_sd_xip.bin
+portaos_image_bytes=$(wc -c < build/portaos_sd_xip.bin)
 portaos_read_bytes=$(( (portaos_image_bytes + 255) / 256 * 256 ))
 hackrf_spiflash -a 0 -l "$portaos_read_bytes" -r portaos-readback.bin &&
-    cmp -n "$portaos_image_bytes" build/portaos_input_xip.bin portaos-readback.bin
+    cmp -n "$portaos_image_bytes" build/portaos_sd_xip.bin portaos-readback.bin
 ```
 
-После успешного сравнения — обычный reset. Для восстановления через тот же
-RAM USB firmware записать сохранённый backup:
+После успешного сравнения — reset. Запись Flash стирает её целиком;
+backup нужен заранее. Агент Flash не записывает. До первой записи backup
+сохраняется тем же RAM USB firmware:
+
+```sh
+test -e hackrf-before-portaos.bin || hackrf_spiflash -a 0 -l 1048576 -r hackrf-before-portaos.bin
+```
+
+Восстановление через ROM DFU → HackRF USB firmware в RAM:
 
 ```sh
 hackrf_spiflash -w hackrf-before-portaos.bin
@@ -101,15 +49,127 @@ hackrf_spiflash -a 0 -l 1048576 -r hackrf-restored-readback.bin &&
     cmp hackrf-before-portaos.bin hackrf-restored-readback.bin
 ```
 
-Программные проверки используют `build/host` внутри единственного build:
+## Аппаратный тест M3: прокрутка и папки
+
+Предыдущий экран SD владелец проверил: без карты работает корректно,
+с картой показывает актуальные данные. Прокрутку и переходы по папкам владелец также подтвердил.
+Новый шаг — проверить длинные ASCII-имена файлов и папок на карте.
+
+1. Без карты должен появиться No SD card. Вставить карту и выбрать Rescan.
+2. Энкодер переключает фокус только между списком и Rescan.
+3. Up/Down внутри списка выбирают строку; после девятой строки список
+   прокручивается. Проверить оба края каталога, пустую и вложенную папки.
+4. Select/Right входят в выбранную папку, Left или `..` возвращают к родителю
+   с восстановлением позиции. Под SD card — путь; длинный путь сокращён слева.
+5. Rescan заново определяет карту и возвращает в корень, в том числе после
+   замены карты. Ошибки показываются в списке. Файлы пока не открываются.
+
+Сейчас нет открытия файлов, Unicode-имён, FAT12/exFAT/GPT, SD v1/SDSC.
+LFN поддержаны для ASCII до 255 символов. При неверном порядке частей,
+checksum, type/cluster, завершении/padding или не-ASCII имени показывается 8.3.
+Длинная строка списка сокращается справа через `...`, путь — слева.
+Полный путь ограничен 1023 байтами; превышение сообщает Path too long.
+Глубина ограничена 16 папками. FAT просматривает максимум 4096 сырых записей
+на запрос, включая LFN/удалённые, затем сообщает Directory too large.
+Чтение синхронное; переполнение очереди ввода фиксируется как e006.
+В пределах видимых строк выбор не читает карту; при прокрутке за окно
+каталог перечитывается от начала, поэтому большие каталоги могут быть медленнее.
+В RAM только девять записей и история папок, без полного списка/кадра.
+Hotplug проверяется при чтении/Rescan, непрерывного мониторинга нет.
+Следующий шаг после проверки навигации — чтение небольшого файла;
+SDK/ABI/запуск приложений пока не реализованы.
+
+Изменения шага прокрутки: `system/sd_browser.cpp`, новый
+`system/sd_browser_view.hpp`, `system/theme.cpp/.hpp`, `storage/fat.cpp/.hpp`,
+`tools/test_fat.cpp`, новый `tools/test_sd_browser.cpp`,
+`tools/host-tests/CMakeLists.txt`, README.md, TODO.md и BRINGUP.md.
+Аппаратный SD-драйвер и submodule Lacon в этом шаге не менялись.
+
+Изменения шага LFN: `storage/fat.cpp/.hpp`, `system/sd_browser.cpp`,
+`system/sd_browser_view.hpp`, `tools/test_fat.cpp`, `tools/test_sd_browser.cpp`,
+README.md, TODO.md и BRINGUP.md. Шрифты, Lacon и аппаратный SD-драйвер не менялись.
+Reference: [Mayhem FatFs ff.c](/home/master/r1cbu/portapack-mayhem.strijar/firmware/chibios-portapack/ext/fatfs/src/ff.c:1728),
+`pick_lfn`, `dir_read`, `sum_sfn`; реализация собственная, код не копировался.
+Новые host-проверки охватывают LFN на границе секторов/кластеров,
+1/13/26/255 символов, отказ для 256, неверные checksum/order/type/cluster,
+удалённые/незавершённые цепочки, padding, не-ASCII и недопустимые символы.
+GUI проверяет длинное имя папки, сокращение, полный путь, отказ при
+переполнении и возврат. FAT дополнительно прошёл ASan/UBSan.
+Девять имён и путь находятся в статическом объекте SRAM1, не на стеке;
+парсер LFN использует временный буфер 520 B. Нового framebuffer нет.
+
+## Реализация и проверки M3
+
+SD: контроллер 0x40004000, CMD17, PIO, native 1-bit, SDIO base от IRC 12 MHz,
+CLKDIV=15 → 400 kHz. PLL1/M4/SPIFI не меняются. IRQ/DMA SD отключены;
+команд записи/стирания нет. Контроллер сбрасывается с сохранением остальных
+уже удерживаемых reset bits. Все ожидания ограничены, проверяются CRC,
+ответы и размер карты. SDSC отвергается после OCR, CSD v2 задаёт предел чтения.
+FAT использует один буфер 512 B и проверяет BPB, границы раздела/карты,
+active FAT и переходы цепочек. Это собственный небольшой read-only reader,
+не импорт подсистемы FatFs. Приложения с карты не исполняются.
+
+Тема: шесть общих объектов Style со статическим временем жизни. Настройки
+и небольшие выделения памяти выполняются один раз в theme::init; виджеты
+прикрепляют ссылки через add_style, шрифт/цвет наследуются. Lacon не менялся.
+Палитра из [brass style.py](/home/master/r1cbu/brass_gui/rootfs/usr/share/brass/python/style.py):
+фон 040A1B, панель 141F36, текст FFCF85, заголовок FFA600,
+фокус FFD18B/131E35, pressed 5D769A/FFFFFF. Шрифты PortaOS 12/16 px;
+изображения фонов и размеры desktop brass не переносились.
+
+GCC 15.2.1 ELF/BIN **108220/59320 B**:
+
+| Банк | Секции | Байты |
+|---|---|---:|
+| Flash | vectors / text+rodata / exidx / init_array | 320 / 50480 / 8 / 4 |
+| SRAM0 | ramfunc, загрузочная копия во Flash | 8408 |
+| SRAM1 | data / bss / heap / stack | 96 / 7920 / 16384 / 8192 |
+
+SRAM1 с резервами **32592 B**, render buffer 3840 B без полного framebuffer.
+AHB/ETB не используются. .init_array помечена READONLY; Flash/SRAM0 сегменты
+RX, данные RW. Startup копирует ramfunc/data, обнуляет bss и вызывает
+конструкторы static Style до GUI. Linker ASSERT сохранены. Аппаратные
+watermark и скорость M3 ещё не измерены.
+
+Программно: сборка без предупреждений, 13 host-, 3 DFU-, 3 XIP-теста.
+Новые тесты FAT проверяют обе разновидности, MBR/superfloppy, paging,
+active FAT, цикл/bad cluster, неверные BPB/границы и ошибки I/O; тема —
+наследование цвета/шрифта, focus/pressed и ширину строк. Отрисовка экрана
+списка просмотрена на host; предыдущий SD-экран подтверждён владельцем.
+Новая навигация протестирована на host: границы прокрутки, разделение
+энкодера/кнопок, вход/возврат/восстановление позиции, Rescan и предел глубины.
+FAT16/32: добавлены проверки цепочек подкаталогов. Reference для них —
+Mayhem `ff.c`, функции `dir_sdi`, `dir_next`, `ld_clust`; код не копировался.
 
 ```sh
-cmake -S tools/host-tests -B build/host -DCMAKE_BUILD_TYPE=Debug
 cmake --build build/host -j4
 ctest --test-dir build/host --output-on-failure
 python3 tools/test_dfu.py
 python3 tools/test_xip.py
 ```
+
+Локальные reference и происхождение:
+
+- [Mayhem board.cpp](../portapack-mayhem.strijar/firmware/chibios-portapack/boards/PORTAPACK_APPLICATION/board.cpp)
+  и [gpio.hpp](../portapack-mayhem.strijar/firmware/common/gpio.hpp): SD_CLK,
+  P1_6 CMD, P1_9..12 DAT, P1_13 detect, SCU modes/pulls.
+- [sdc_lld.c](../portapack-mayhem.strijar/firmware/chibios-portapack/os/hal/platforms/LPC43xx/sdc_lld.c),
+  [lpc43xx.c](../portapack-mayhem.strijar/firmware/chibios-portapack/os/hal/platforms/LPC43xx/lpc43xx.c),
+  [lpc43xx.inc](../portapack-mayhem.strijar/firmware/chibios-portapack/os/hal/platforms/LPC43xx/lpc43xx.inc):
+  clock/reset, command/status, FIFO offsets. Узкие адаптации в sd.cpp
+  сохраняют Apache-2.0 notices; RTOS/DMA код не импортирован.
+- [sdc.c](../portapack-mayhem.strijar/firmware/chibios/os/hal/src/sdc.c),
+  [mmcsd.c](../portapack-mayhem.strijar/firmware/chibios/os/hal/src/mmcsd.c):
+  порядок инициализации и представление CSD.
+- [FatFs ff.c](../portapack-mayhem.strijar/firmware/chibios-portapack/ext/fatfs/src/ff.c):
+  сверка BPB/типов FAT/цепочек; код не копировался.
+- [NXP UM10503, глава 21](https://community.nxp.com/pwmxy87654/attachments/pwmxy87654/lpc/22545/1/UM10503.pdf):
+  таблицы 354/373, PIO FIFO DATA >=0x100 и STATUS FIFO_COUNT.
+
+Изменены AGENTS.md (разрешённый владельцем переход), CMakeLists.txt,
+platform/lpc4320/xip.ld, system/main.cpp, host-tests/CMakeLists.txt и документы.
+Добавлены boards/h4m/sd.*, storage/fat.*, system/theme.*, system/sd_browser.*,
+tools/test_fat.cpp, tools/test_theme.cpp. Submodule Lacon не изменён.
 
 ## История проверок и аппаратные reference
 

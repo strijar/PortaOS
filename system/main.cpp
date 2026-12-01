@@ -3,6 +3,9 @@
 
 #if PORTAOS_INPUT
 #include "input_test.hpp"
+#if PORTAOS_SD_BROWSER
+#include "sd_browser.hpp"
+#endif
 #endif
 
 #if PORTAOS_GUI
@@ -61,8 +64,10 @@ bool label(lacon::Object &parent, lacon::Font &font, const char *text, int y) no
     LcdOutput         output;
 
     if (!font.valid() || !root.set_size(240, 320) ||
+#if !PORTAOS_SD_BROWSER
         !root.set_local_style(lacon::StyleProperty::BgColor, lacon::Color::hex(0x102030)) ||
         !root.set_local_style(lacon::StyleProperty::BgOpacity, 255) ||
+#endif
         !buffer.attach(pixels, sizeof(pixels), 240, 8, lacon::ColorFormat::RGB565))
         portaos::stop(0xe004);
 
@@ -73,7 +78,9 @@ bool label(lacon::Object &parent, lacon::Font &font, const char *text, int y) no
 
     lacon::Display display(root, buffer, output, lacon::Size { 240, 320 });
 
-#if PORTAOS_INPUT
+#if PORTAOS_SD_BROWSER
+    sd_browser(root, font, display);
+#elif PORTAOS_INPUT
     input_test(root, font, display);
 #endif
 

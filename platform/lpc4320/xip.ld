@@ -22,15 +22,15 @@ SECTIONS {
         __exidx_start = .; *(.ARM.exidx*) __exidx_end = .;
     } > IMAGE
 
-    .preinit_array : {
+    .preinit_array (READONLY) : {
         __preinit_array_start = .; KEEP(*(.preinit_array*)) __preinit_array_end = .;
     } > IMAGE
 
-    .init_array : {
+    .init_array (READONLY) : {
         __init_array_start = .; KEEP(*(SORT(.init_array.*))) KEEP(*(.init_array)) __init_array_end = .;
     } > IMAGE
 
-    .fini_array : { KEEP(*(.fini_array*)) } > IMAGE
+    .fini_array (READONLY) : { KEEP(*(.fini_array*)) } > IMAGE
     .ramfunc : ALIGN(4) {
         __ramfunc_start = .; *(.ramfunc*)
         @PORTAOS_XIP_RAM_TEXT@
