@@ -18,7 +18,7 @@ def check(payload):
         raise ValueError("XIP image must be word-aligned, contain code and fit 1 MiB")
     vectors = struct.unpack_from("<80I", payload)
     if vectors[0] != 0x1008A000:
-        raise ValueError("Initial MSP must match the SRAM1 stack top")
+        raise ValueError("Initial MSP must match the SRAM1 boot stack top")
     for index, handler in enumerate(vectors[1:], 1):
         if not handler & 1 or not FLASH_BASE + VECTOR_SIZE <= (handler & ~1) < FLASH_BASE + len(payload):
             raise ValueError(f"Vector {index} must point to Thumb code inside cached XIP")

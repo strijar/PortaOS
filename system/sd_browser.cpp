@@ -1,4 +1,5 @@
 #include "sd_browser.hpp"
+
 #include "sd_browser_view.hpp"
 #include "theme.hpp"
 #include "controls_keyboard.hpp"
@@ -8,6 +9,7 @@
 #include "storage/fat.hpp"
 #include "fonts/fonts.hpp"
 #include "display/display.hpp"
+#include <memory>
 
 namespace {
 
@@ -34,6 +36,29 @@ void scan(portaos::SdBrowserView &browser) {
         browser.load(volume);
 }
 
+using Browser = std::unique_ptr<portaos::SdBrowserView>;
+
+Browser open_browser(lacon::Object &root, lacon::Group &group, bool rescan_focus = false) {
+    Browser browser(new (std::nothrow) portaos::SdBrowserView);
+
+    check(bool(browser));
+    browser->init(root, group, rescan_focus);
+    return browser;
+}
+
+void service(Browser &browser, lacon::Object &root, lacon::Group &group) {
+    if (!browser->requested())
+        return;
+
+    if (browser->rescan()) {
+        // Release all old state before allocating its replacement.
+        browser.reset();
+        browser = open_browser(root, group, true);
+    }
+
+    scan(*browser);
+}
+
 }
 
 [[noreturn]] void sd_browser(lacon::Object &root, lacon::Font &font, lacon::Display &display) {
@@ -41,19 +66,16 @@ void scan(portaos::SdBrowserView &browser) {
     lacon::Group              group;
     portaos::ControlsKeyboard keyboard(group);
 
-    // Keep bounded name/path storage out of the 8 KiB call stack.
-
-    static portaos::SdBrowserView browser;
-
     check(small.valid() && keyboard.valid() && portaos::theme::init(font, small) && root.add_style(portaos::theme::screen));
 
     if (!portaos::cycle_counter_start())
         portaos::stop(0xe008);
 
-    browser.init(root, group);
+    Browser browser = open_browser(root, group);
+
     check(display.refresh());
     portaos::lcd::backlight(true);
-    scan(browser);
+    scan(*browser);
     check(display.refresh());
     portaos::controls::start();
 
@@ -62,15 +84,13 @@ void scan(portaos::SdBrowserView &browser) {
 
         while (portaos::controls::poll(event)) {
             check(keyboard.feed(event));
-            if (browser.requested())
-                scan(browser);
+            service(browser, root, group);
         }
 
         if (portaos::controls::overflow())
             portaos::stop(0xe006);
 
-        if (browser.requested())
-            scan(browser);
+        service(browser, root, group);
 
         check(display.refresh());
         asm volatile("wfi");

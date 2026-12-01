@@ -13,15 +13,16 @@ CPLD проект не программирует.
 Образы не предназначены для HackRF r9 или PRALINE. Тип TN/IPS и точная ревизия
 панели/CPLD отдельно не подтверждены.
 
-## Текущая сборка и запись: M3 SD/FAT
+## Текущая сборка и запись: M3 AHB data
 
-Единственный образ — **build/portaos_sd_xip.bin**, 59320 B. M3 включён
-по умолчанию; MEMORY_DIAGNOSTICS/CACHE_DIAGNOSTICS выключены. M2 artifacts
-перенесены в /tmp/portaos-m2-artifacts-m8qunng6. Новые build-каталоги не создаём.
+Единственный образ — **build/portaos_sd_xip.bin**, 60000 B: обычный SD-браузер
+с горячим кодом в SRAM0 и данными/heap/стеком в AHB0.
+AHB_DATA=ON. Владелец подтвердил SD-браузер в этой раскладке и повторное
+создание браузера через Rescan. Новые build-каталоги не создаём.
 
 ```sh
 export PATH=$HOME/toolchain/xpack-arm-none-eabi-gcc-15.2.1-1.1/bin:$PATH
-cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake -DPORTAOS_SD_BROWSER=ON -DPORTAOS_MEMORY_DIAGNOSTICS=OFF -DPORTAOS_XIP_CACHE_DIAGNOSTICS=OFF
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake -DPORTAOS_SD_BROWSER=ON -DPORTAOS_MEMORY_DIAGNOSTICS=OFF -DPORTAOS_XIP_CACHE_DIAGNOSTICS=OFF -DPORTAOS_XIP_AHB_DATA=ON
 cmake --build build -j4
 # Войти в ROM DFU и временно запустить проверенный HackRF USB firmware:
 dfu-util --device 1fc9:000c --alt 0 --download /path/to/known-good-hackrf-one.dfu
@@ -49,11 +50,70 @@ hackrf_spiflash -a 0 -l 1048576 -r hackrf-restored-readback.bin &&
     cmp hackrf-before-portaos.bin hackrf-restored-readback.bin
 ```
 
+## Текущий SD-браузер: данные в AHB0
+
+Ранний тест AHB сохранён, диагностический экран выключен. Владелец подтвердил
+работу обычного SD-браузера в этой раскладке.
+Теперь Rescan после завершения обработки события удаляет браузер со всеми
+виджетами, именами и путём, затем создаёт новый и читает корень. Фокус остаётся
+на Rescan. Владелец подтвердил работу после этого изменения («все работает»);
+отдельные сценарии не перечислены. 13 host-тестов проходят, включая 128 циклов
+закрытия/открытия и удаление при удерживаемом Select.
+
+ELF/BIN **109040/60000 B**. Flash vectors/text/exidx/init 320/51160/8/4 B,
+плюс 4 B выравнивания; SRAM0 ramfunc 8408 B. AHB0 data/bss/heap/stack
+96/4168/16384/8192 B, всего 28840 B. Между heap и stack 3928 B;
+это промежуток между резервами, а не свободное место внутри heap 16 KiB.
+SRAM1 используется лишь на раннем старте. Состояние браузера перенесено
+из bss в heap и возвращается аллокатору вместе с виджетами при закрытии.
+Резерв heap не освобождается целиком: общие стили и другие объекты остаются
+живыми. Загрузки приложения пока нет. Lacon не менялся; используется его
+[Object destructor](lacon/src/core/object.cpp) и удаление из группы/клавиатуры.
+
+## Выбор раскладки памяти и startup
+
+Завершённые измерения одной тестовой панели (16 refresh, микросекунды):
+
+| Размещение code/data | S / O / F | Mean | Heap / Stack, B |
+|---|---|---:|---:|
+| SRAM0 / SRAM1 | 29986 / 15172 / 10804 | 55963 | 3336 / 3676 |
+| AHB0 / SRAM1 | 36700 / 16308 / 10840 | 63849 | 3336 / 3700 |
+| SRAM0 / AHB0 | 30314 / 15292 / 10843 | 56450 | 3336 / 3812 |
+
+По одной сообщённой серии: AHB-код увеличил Mean на 14,1%, AHB-данные —
+на 0,87%. Разброс неизвестен; это показатели панели, не SD-браузера.
+Выбраны горячий код SRAM0 и данные AHB0. Экспериментальный экран,
+опции RAM_LAYOUT_PROBE/AHB_HOT_CODE и их ветки удалены после проверки.
+История размеров и измерений сохранена в TODO.md; старые команды экспериментов
+больше не применимы. AHB_DATA=OFF оставляет возможность данных в SRAM1.
+
+Startup использует SRAM1 MSP=1008a000 и 16 B результата теста на стеке.
+Ранний тест исполняется из Flash до data/bss и проверяет свободные 64 KiB
+AHB0/AHB1/ETB двумя взаимно обратными адресными шаблонами. Проверяет M0 reset,
+включает BUS/CREG и ETBCFG=SRAM. После успеха очищает проверенную область.
+Это не исчерпывающий тест RAM. Затем startup инициализирует AHB data/bss,
+сохраняет результат в ram_probe для отладки, переключает MSP на 20008000,
+копирует горячий код в SRAM0 и вызывает constructors. Ранний отказ/exception
+останавливается без записи в непроверенную AHB bss.
+
+Временный boot stack использует верх SRAM1 (окно 1 KiB; ранний обычный путь
+по дизассемблеру занимает 48 B без exception frame). После смены MSP он
+не используется. M0 не запускается; ETB используется как SRAM, не trace buffer.
+Проверка tools/check_ram_layout.py после линковки контролирует выбранные
+банки, границы секций, Flash LMA и порядок probe/data/MSP/constructors.
+
+References:
+
+- [Mayhem memory_map.hpp](../portapack-mayhem.strijar/firmware/common/memory_map.hpp): физические банки LPC4320.
+- [libopencm3 creg.h](../portapack-mayhem.strijar/hackrf/firmware/libopencm3/include/libopencm3/lpc43xx/creg.h): ETBCFG 0x40043128, бит 0.
+- [libopencm3 ccu.h](../portapack-mayhem.strijar/hackrf/firmware/libopencm3/include/libopencm3/lpc43xx/ccu.h): CLK_M4_BUS и CLK_M4_CREG.
+- [NXP UM10503](https://community.nxp.com/pwmxy87654/attachments/pwmxy87654/lpc/22545/1/UM10503.pdf): SRAM map и ETBCFG; [NXP пояснение](https://community.nxp.com/t5/LPC-Microcontrollers/local-SRAM-vs-AHB-SRAM/td-p/538266).
+
 ## Аппаратный тест M3: прокрутка и папки
 
 Предыдущий экран SD владелец проверил: без карты работает корректно,
 с картой показывает актуальные данные. Прокрутку и переходы по папкам владелец также подтвердил.
-Новый шаг — проверить длинные ASCII-имена файлов и папок на карте.
+Длинные ASCII-имена также приняты владельцем. Ниже — сценарий повторной проверки.
 
 1. Без карты должен появиться No SD card. Вставить карту и выбрать Rescan.
 2. Энкодер переключает фокус только между списком и Rescan.
@@ -76,8 +136,10 @@ checksum, type/cluster, завершении/padding или не-ASCII имен�
 каталог перечитывается от начала, поэтому большие каталоги могут быть медленнее.
 В RAM только девять записей и история папок, без полного списка/кадра.
 Hotplug проверяется при чтении/Rescan, непрерывного мониторинга нет.
-Следующий шаг после проверки навигации — чтение небольшого файла;
-SDK/ABI/запуск приложений пока не реализованы.
+Следующий шаг — последовательное чтение файлов для загрузчика с host-проверками,
+затем согласование формата hello.app/API и проверка загрузки на устройстве.
+Встроенного текстового просмотрщика не будет: просмотр/редактирование текста —
+задачи отдельных приложений. SDK/ABI/запуск приложений пока не реализованы.
 
 Изменения шага прокрутки: `system/sd_browser.cpp`, новый
 `system/sd_browser_view.hpp`, `system/theme.cpp/.hpp`, `storage/fat.cpp/.hpp`,
@@ -117,7 +179,7 @@ active FAT и переходы цепочек. Это собственный н�
 фокус FFD18B/131E35, pressed 5D769A/FFFFFF. Шрифты PortaOS 12/16 px;
 изображения фонов и размеры desktop brass не переносились.
 
-GCC 15.2.1 ELF/BIN **108220/59320 B**:
+Обычный SD-браузер, probe OFF, GCC 15.2.1 ELF/BIN **108220/59320 B**:
 
 | Банк | Секции | Байты |
 |---|---|---:|

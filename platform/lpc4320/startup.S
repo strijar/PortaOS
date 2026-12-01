@@ -4,7 +4,11 @@
 .thumb
 .section .vectors,"a",%progbits
 .balign 512
+#if PORTAOS_XIP_AHB_DATA
+.word __boot_stack_top
+#else
 .word __stack_top
+#endif
 .word Reset_Handler
 .rept 13
 .word Fault_Handler
@@ -23,7 +27,11 @@
 .thumb_func
 Reset_Handler:
     cpsid i
+#if PORTAOS_XIP_AHB_DATA
+    ldr r0, =__boot_stack_top
+#else
     ldr r0, =__stack_top
+#endif
     msr msp, r0
     /* Hold M0APP reset; never write a zero to its RESET_CTRL1 bit. */
     ldr r0, =0x40053104
@@ -51,6 +59,16 @@ Reset_Handler:
     str r1, [r0]
     dsb
     isb
+#if PORTAOS_XIP_AHB_DATA
+    /* Result and C++ probe stack stay in SRAM1 until AHB is validated. */
+    sub sp, sp, #16
+    mov r0, sp
+    bl portaos_ram_probe
+    cmp r0, #0
+    beq Early_Fault_Handler
+#endif
+.global __kernel_data_init
+__kernel_data_init:
     ldr r0, =__data_load
     ldr r1, =__data_start
     ldr r2, =__data_end
@@ -67,6 +85,29 @@ Reset_Handler:
     str r3, [r1], #4
     b 3b
 4:
+#if PORTAOS_XIP_AHB_DATA
+    /* Copy the result after bss clear, then abandon the temporary boot stack. */
+    ldmia sp!, {r4-r7}
+    ldr r0, =ram_probe
+    stmia r0, {r4-r7}
+    ldr r0, =__stack_top
+    msr msp, r0
+    dsb
+    isb
+#endif
+.global __kernel_stack_ready
+__kernel_stack_ready:
+#if PORTAOS_MEMORY_DIAGNOSTICS
+    /* No stack users yet: paint the whole MSP reserve before C++/constructors. */
+    ldr r1, =__stack_bottom
+    ldr r2, =__stack_top
+    ldr r3, =0xa5a5a5a5
+6:  cmp r1, r2
+    bcs 7f
+    str r3, [r1], #4
+    b 6b
+7:
+#endif
 #if PORTAOS_XIP && (PORTAOS_XIP_FAST_SPIFI || PORTAOS_XIP_CACHE_DIAGNOSTICS || PORTAOS_XIP_RAM_HOT_CODE)
     ldr r0, =__ramfunc_load
     ldr r1, =__ramfunc_start
@@ -79,17 +120,6 @@ Reset_Handler:
 9:  dsb
     isb
 #endif
-#if PORTAOS_MEMORY_DIAGNOSTICS
-    /* No stack users yet: paint the whole MSP reserve before C++/constructors. */
-    ldr r1, =__stack_bottom
-    ldr r2, =__stack_top
-    ldr r3, =0xa5a5a5a5
-6:  cmp r1, r2
-    bcs 7f
-    str r3, [r1], #4
-    b 6b
-7:
-#endif
     bl runtime_start
     b Fault_Handler
 .size Reset_Handler, .-Reset_Handler
@@ -100,6 +130,13 @@ Reset_Handler:
 .thumb_func
 Fault_Handler:
     cpsid i
+#if PORTAOS_XIP_AHB_DATA
+    /* Exception during the early probe must not write unvalidated AHB bss. */
+    mrs r0, msp
+    ldr r1, =__boot_stack_top
+    cmp r0, r1
+    bls Early_Fault_Handler
+#endif
     ldr r0, =portaos_status
     ldr r1, =0xf0000000
     mrs r2, ipsr
@@ -108,3 +145,16 @@ Fault_Handler:
 5:  wfi
     b 5b
 .size Fault_Handler, .-Fault_Handler
+
+#if PORTAOS_XIP_AHB_DATA
+/* Early AHB failure: do not touch global data in an unvalidated bank. */
+.section .text.Early_Fault_Handler,"ax",%progbits
+.global Early_Fault_Handler
+.type Early_Fault_Handler,%function
+.thumb_func
+Early_Fault_Handler:
+    cpsid i
+10: wfi
+    b 10b
+.size Early_Fault_Handler, .-Early_Fault_Handler
+#endif

@@ -16,11 +16,25 @@ namespace portaos {
 
 class SdBrowserView {
   public:
-    void init(lacon::Object &root, lacon::Group &group) {
+    SdBrowserView() = default;
+    SdBrowserView(const SdBrowserView &) = delete;
+    SdBrowserView &operator=(const SdBrowserView &) = delete;
+
+    // Root, group and input must outlive the view. Destroy outside event dispatch.
+    ~SdBrowserView() {
+        delete retry_;
+        delete list_;
+        delete path_label_;
+        delete title_;
+    }
+
+    void init(lacon::Object &root, lacon::Group &group, bool rescan_focus = false) {
+        check(!title_);
+
         std::strcpy(path_, "/");
         request_ = rescan_ = true;
 
-        label(root, "SD card", 8, 8, 224, 22, &theme::title);
+        title_ = label(root, "SD card", 8, 8, 224, 22, &theme::title);
         path_label_ = label(root, "/", 8, 34, 224, 18, &theme::small);
 
         list_ = new (std::nothrow) lacon::Button(&root);
@@ -41,7 +55,7 @@ class SdBrowserView {
         check(retry_->add_style(theme::button) && retry_->add_style(theme::focus, { lacon::Part::Main, lacon::State::Focused }) && retry_->add_style(theme::pressed, { lacon::Part::Main, lacon::State::Pressed }));
         check(retry_->add_event_handler<&SdBrowserView::event>(lacon::EventCode::Clicked, this));
         label(*retry_, "Rescan", 4, 6, 80, 18);
-        check(group.add(*list_) && group.add(*retry_) && group.focus(*list_));
+        check(group.add(*list_) && group.add(*retry_) && group.focus(rescan_focus ? *retry_ : *list_));
     }
 
     bool requested() const noexcept {
@@ -243,7 +257,7 @@ class SdBrowserView {
             highlight();
     }
 
-    lacon::Label  *path_label_ = nullptr, *rows_[Rows] {};
+    lacon::Label  *title_ = nullptr, *path_label_ = nullptr, *rows_[Rows] {};
     lacon::Button *list_ = nullptr, *retry_ = nullptr;
     Fat::Entry     entries_[Rows] {};
     Frame          history_[Depth] {};

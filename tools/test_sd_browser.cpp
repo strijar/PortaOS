@@ -4,6 +4,7 @@
 #include <array>
 #include <cassert>
 #include <cstdlib>
+#include <memory>
 
 namespace portaos {
 
@@ -59,7 +60,8 @@ int main() {
     lacon::Object             root;
     lacon::Group              group;
     portaos::ControlsKeyboard keyboard(group);
-    portaos::SdBrowserView    browser;
+    auto                      owner = std::make_unique<portaos::SdBrowserView>();
+    auto                     &browser = *owner;
     portaos::Fat              volume(read, nullptr, 5000);
 
     assert(root.set_size(240, 320));
@@ -163,4 +165,36 @@ int main() {
     assert(std::strcmp(path->text(), "/") == 0);
     browser.error("No SD card");
     assert(std::strcmp(static_cast<lacon::Label *>(list->first_child())->text(), "No SD card") == 0);
+
+    owner.reset();
+    assert(!root.first_child() && !root.last_child() && !group.focused());
+
+    // Repeated close/reopen, including deletion with Select still held.
+    for (unsigned i = 0; i < 128; ++i) {
+        owner = std::make_unique<portaos::SdBrowserView>();
+        owner->init(root, group, true);
+        owner->load(volume);
+        assert(group.focused() == root.last_child());
+        assert(keyboard.feed({ 4, 1 }));
+
+        if (i % 2 == 0) {
+            assert(keyboard.feed({ 4, 0 }));
+            assert(owner->requested() && owner->rescan());
+        }
+
+        owner.reset();
+        assert(!root.first_child() && !root.last_child() && !group.focused());
+        owner = std::make_unique<portaos::SdBrowserView>();
+        owner->init(root, group);
+        owner->load(volume);
+
+        if (i % 2 != 0)
+            assert(keyboard.feed({ 4, 0 }));
+
+        assert(!owner->requested());
+        assert(keyboard.feed({ 5, 1 }));
+        assert(group.focused() == root.last_child());
+        owner.reset();
+        assert(!root.first_child() && !group.focused());
+    }
 }
