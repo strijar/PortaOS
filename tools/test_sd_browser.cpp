@@ -166,6 +166,23 @@ int main() {
     browser.error("No SD card");
     assert(std::strcmp(static_cast<lacon::Label *>(list->first_child())->text(), "No SD card") == 0);
 
+    // File activation is deferred until dispatch returns; extensions ignore case.
+    std::memcpy(disk[21].data(), "LOADTESTAPP", 11);
+    disk[21][26] = 4;
+    for (uint8_t lowercase : { uint8_t(0), uint8_t(16) }) {
+        disk[21][12] = lowercase;
+        browser.load(volume);
+        for (unsigned i = 0; i < 30; ++i)
+            press(3);
+
+        assert(keyboard.feed({ 4, 1 }) && keyboard.feed({ 4, 0 }));
+
+        portaos::Fat::Entry selected;
+
+        assert(browser.take_app(selected) && selected.cluster == 4 && !selected.directory);
+        assert(!browser.take_app(selected));
+    }
+
     owner.reset();
     assert(!root.first_child() && !root.last_child() && !group.focused());
 
@@ -191,7 +208,9 @@ int main() {
         if (i % 2 != 0)
             assert(keyboard.feed({ 4, 0 }));
 
-        assert(!owner->requested());
+        portaos::Fat::Entry unwanted;
+
+        assert(!owner->requested() && !owner->take_app(unwanted));
         assert(keyboard.feed({ 5, 1 }));
         assert(group.focused() == root.last_child());
         owner.reset();

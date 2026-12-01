@@ -1,0 +1,36 @@
+ENTRY(app_entry)
+
+MEMORY {
+    CODE (rx) : ORIGIN = @HOT_END@, LENGTH = 0x10018000 - @HOT_END@
+    DATA (rw) : ORIGIN = 0x10080000, LENGTH = 0x9000
+}
+
+SECTIONS {
+    .code (READONLY) : ALIGN(4) {
+        *(.text*) *(.rodata*)
+        . = ALIGN(4);
+        __init_array_start = .;
+        KEEP(*(SORT(.init_array.*))) KEEP(*(.init_array))
+        __init_array_end = .;
+        __fini_array_start = .;
+        KEEP(*(SORT(.fini_array.*))) KEEP(*(.fini_array))
+        __fini_array_end = .;
+        . = ALIGN(4);
+    } > CODE
+
+    .data : ALIGN(4) { *(.data*) . = ALIGN(4); } > DATA
+
+    .bss (NOLOAD) : ALIGN(4) {
+        *(.bss*) *(COMMON)
+        . = ALIGN(8); __app_data_end = .;
+    } > DATA
+
+    __app_stack_begin = 0x10089000;
+    __app_stack_end = 0x1008a000;
+    /DISCARD/ : { *(.comment) *(.note*) *(.ARM.exidx*) *(.ARM.extab*) }
+}
+
+ASSERT(SIZEOF(.code) > 0 && SIZEOF(.code) <= LENGTH(CODE), "App code exceeds SRAM0")
+ASSERT(__app_data_end <= ORIGIN(DATA) + LENGTH(DATA), "App data overlaps stack")
+ASSERT((__app_stack_begin & 7) == 0 && (__app_stack_end & 7) == 0, "App stack alignment")
+ASSERT(__app_stack_end - __app_stack_begin >= 2048, "App stack too small")

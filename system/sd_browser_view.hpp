@@ -58,6 +58,15 @@ class SdBrowserView {
         check(group.add(*list_) && group.add(*retry_) && group.focus(rescan_focus ? *retry_ : *list_));
     }
 
+    bool take_app(Fat::Entry &file) noexcept {
+        if (!app_)
+            return false;
+
+        file = entries_[selected_ - first_];
+        app_ = false;
+        return true;
+    }
+
     bool requested() const noexcept {
         return request_;
     }
@@ -186,8 +195,17 @@ class SdBrowserView {
 
         const auto &entry = entries_[selected_ - first_];
 
-        if (!entry.directory)
-            return; // File opening belongs to a later step.
+        if (!entry.directory) {
+            const size_t length = std::strlen(entry.name);
+
+            if (length >= 4) {
+                const char *suffix = entry.name + length - 4;
+
+                app_ = suffix[0] == '.' && (suffix[1] == 'a' || suffix[1] == 'A') &&
+                       (suffix[2] == 'p' || suffix[2] == 'P') && (suffix[3] == 'p' || suffix[3] == 'P');
+            }
+            return;
+        }
 
         if (entry.cluster < 2) {
             error("Invalid directory");
@@ -265,7 +283,7 @@ class SdBrowserView {
     uint32_t       cluster_ = 0, selected_ = 0, first_ = 0;
     size_t         count_ = 0;
     unsigned       depth_ = 0;
-    bool           more_ = false, request_ = false, rescan_ = false;
+    bool           more_ = false, request_ = false, rescan_ = false, app_ = false;
 };
 
 }

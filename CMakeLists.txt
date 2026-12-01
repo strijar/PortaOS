@@ -47,6 +47,10 @@ if(PORTAOS_BUILD_XIP)
 endif()
 
 foreach(target IN LISTS portaos_targets)
+    set(output_name "${target}")
+    if(target STREQUAL "portaos_sd_xip")
+        set(output_name portaos)
+    endif()
     set(linker_script "${CMAKE_CURRENT_SOURCE_DIR}/platform/lpc4320/ram.ld")
     if(target MATCHES "_xip$")
         set(PORTAOS_DATA_RAM_BASE 0x10080000)
@@ -72,7 +76,7 @@ foreach(target IN LISTS portaos_targets)
                 string(APPEND PORTAOS_XIP_RAM_TEXT "${member}(.text*)\n        ")
             endforeach()
         endif()
-        set(linker_script "${CMAKE_CURRENT_BINARY_DIR}/portaos_xip.ld")
+        set(linker_script "${CMAKE_CURRENT_BINARY_DIR}/${output_name}.ld")
         configure_file(platform/lpc4320/xip.ld "${linker_script}" @ONLY)
     endif()
     # Legacy static RAM tests remain explicit targets only.
@@ -105,7 +109,7 @@ foreach(target IN LISTS portaos_targets)
     endif()
     if(target MATCHES "^portaos_(input_|sd_)")
         if(target STREQUAL "portaos_sd_xip")
-            target_sources(${target} PRIVATE boards/h4m/sd.cpp storage/fat.cpp system/theme.cpp system/sd_browser.cpp boards/h4m/controls.cpp boards/h4m/input.cpp)
+            target_sources(${target} PRIVATE boards/h4m/sd.cpp storage/fat.cpp storage/app_image.cpp storage/app_load.cpp system/theme.cpp system/sd_browser.cpp boards/h4m/controls.cpp boards/h4m/input.cpp)
             target_compile_definitions(${target} PRIVATE PORTAOS_SD_BROWSER=1)
         elseif(target MATCHES "_xip$" AND PORTAOS_XIP_CACHE_DIAGNOSTICS)
             target_sources(${target} PRIVATE platform/lpc4320/spifi_probe.cpp system/cache_test.cpp)
@@ -113,7 +117,7 @@ foreach(target IN LISTS portaos_targets)
             target_sources(${target} PRIVATE boards/h4m/controls.cpp boards/h4m/input.cpp system/input_test.cpp)
         endif()
         if(PORTAOS_XIP_AHB_DATA)
-            target_sources(${target} PRIVATE platform/lpc4320/ram_probe.cpp)
+            target_sources(${target} PRIVATE platform/lpc4320/ram_probe.cpp platform/lpc4320/app_call.S)
             target_compile_definitions(${target} PRIVATE PORTAOS_XIP_AHB_DATA=$<BOOL:${PORTAOS_XIP_AHB_DATA}>)
         endif()
         target_sources(${target} PRIVATE system/render_profile.cpp)
@@ -122,23 +126,25 @@ foreach(target IN LISTS portaos_targets)
     endif()
     target_link_options(${target} PRIVATE -nostartfiles --specs=nano.specs
         -T${linker_script}
-        -Wl,--gc-sections,--print-memory-usage,-Map=${CMAKE_CURRENT_BINARY_DIR}/${target}.map)
-    set_target_properties(${target} PROPERTIES SUFFIX .elf
+        -Wl,--gc-sections,--print-memory-usage,-Map=${CMAKE_CURRENT_BINARY_DIR}/${output_name}.map)
+    set_target_properties(${target} PROPERTIES OUTPUT_NAME "${output_name}" SUFFIX .elf
         LINK_DEPENDS "${linker_script};${CMAKE_CURRENT_SOURCE_DIR}/tools/dfu.py;${CMAKE_CURRENT_SOURCE_DIR}/tools/check_xip.py")
     if(target MATCHES "_xip$")
-        set(image_command ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_xip.py ${target}.bin)
+        set(image_command ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_xip.py ${output_name}.bin)
     else()
-        set(image_command ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/dfu.py ${target}.bin ${target}.dfu)
+        set(image_command ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/dfu.py ${output_name}.bin ${output_name}.dfu)
     endif()
     add_custom_command(TARGET ${target} POST_BUILD
-        COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${target}> ${target}.bin
+        COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${target}> ${output_name}.bin
         COMMAND ${image_command}
         COMMAND ${CMAKE_SIZE} -A $<TARGET_FILE:${target}>
         VERBATIM)
     if(PORTAOS_XIP_AHB_DATA)
-        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_ram_layout.py")
+        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_ram_layout.py" "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_app_call.py")
         add_custom_command(TARGET ${target} POST_BUILD
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_ram_layout.py
+                $<TARGET_FILE:${target}> --objdump ${CMAKE_OBJDUMP}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_app_call.py
                 $<TARGET_FILE:${target}> --objdump ${CMAKE_OBJDUMP}
             VERBATIM)
     endif()

@@ -7,6 +7,11 @@ void Decoder::seed(uint8_t raw) noexcept {
     phase_ = (raw >> 5) & 3;
 }
 
+void Decoder::discard(uint8_t raw) noexcept {
+    seed(raw);
+    stable_ = raw & 31;
+}
+
 void Decoder::push(Event event) noexcept {
     const uint8_t next = (head_ + 1) % 64;
 
@@ -56,6 +61,7 @@ void Decoder::sample(uint8_t raw) noexcept {
         quarters_ += forward ? 1 : -1;
 
         // Owner measured two detents per full Gray cycle on this H4M.
+
         if (quarters_ == 2 || quarters_ == -2) {
             push({ 5, int8_t(quarters_ / 2) });
             quarters_ = 0;

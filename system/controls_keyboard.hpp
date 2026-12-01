@@ -11,6 +11,12 @@ class ControlsKeyboard : public lacon::KeyboardInput {
         : KeyboardInput(group) {
     }
 
+    void reset() noexcept {
+        cancel();
+        down_ = 0;
+        active_ = 5;
+    }
+
     bool feed(controls::Event event) noexcept {
         constexpr lacon::Key keys[] = { lacon::Key::Right, lacon::Key::Left, lacon::Key::Down, lacon::Key::Up, lacon::Key::Enter };
 

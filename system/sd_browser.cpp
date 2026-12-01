@@ -7,9 +7,13 @@
 #include "boards/h4m/lcd.hpp"
 #include "platform/lpc4320/platform.hpp"
 #include "storage/fat.hpp"
+#include "storage/app_load.hpp"
+#include "app_abi.hpp"
 #include "fonts/fonts.hpp"
 #include "display/display.hpp"
 #include <memory>
+
+extern "C" char __ramfunc_end[];
 
 namespace {
 
@@ -46,7 +50,102 @@ Browser open_browser(lacon::Object &root, lacon::Group &group, bool rescan_focus
     return browser;
 }
 
-void service(Browser &browser, lacon::Object &root, lacon::Group &group) {
+const char *load_app(const portaos::Fat::Entry &file, char (&message)[32]) {
+#if PORTAOS_XIP_AHB_DATA
+    portaos::Fat        volume(read_sector, nullptr, portaos::sd::status().sectors);
+    portaos::app::Image image;
+
+    if (!volume.mount())
+        return volume.error_text();
+
+    const auto map = [](void *, uint32_t address, uint32_t) -> uint8_t * {
+        // Called only for segments validated against our live linker boundary.
+        return reinterpret_cast<uint8_t *>(address);
+    };
+
+    const auto result = portaos::app::load(volume, file, reinterpret_cast<uintptr_t>(__ramfunc_end), map, nullptr, image);
+
+    // ABI 1 permits execution only after both CRC passes and RAM readback.
+
+    switch (result) {
+        case portaos::app::Error::None: {
+            const portaos::app::Context context { portaos::app::Abi, sizeof(portaos::app::Context), image.stack_begin, image.stack_end };
+            uint32_t                    control, ipsr, psp, msp, mask;
+
+            asm volatile("mrs %0, control\n mrs %1, ipsr\n mrs %2, psp\n mrs %3, msp\n mrs %4, primask"
+                         : "=r"(control), "=r"(ipsr), "=r"(psp), "=r"(msp), "=r"(mask));
+
+            if ((control & 3) || ipsr || (portaos::reg(0xe000ef34) & 1))
+                return "APP invalid context";
+
+            portaos::controls::discard();
+
+            asm volatile("dsb\n isb" ::: "memory");
+
+            const int32_t code = portaos::app::portaos_app_call(image.entry, image.stack_end, &context);
+            uint32_t      returned_control, returned_psp, returned_msp, returned_mask;
+
+            asm volatile("mrs %0, control\n mrs %1, psp\n mrs %2, msp\n mrs %3, primask"
+                         : "=r"(returned_control), "=r"(returned_psp), "=r"(returned_msp), "=r"(returned_mask));
+
+            if (returned_control != control || returned_psp != psp || returned_msp != msp || returned_mask != mask)
+                return "APP context mismatch";
+
+            std::snprintf(message, sizeof(message), "APP returned %ld", static_cast<long>(code));
+            return message;
+        }
+
+        case portaos::app::Error::Io:
+            return "APP read failed";
+
+        case portaos::app::Error::Format:
+            return "Invalid APP format";
+
+        case portaos::app::Error::Layout:
+            return "APP layout mismatch";
+
+        case portaos::app::Error::Range:
+            return "Invalid APP memory";
+
+        case portaos::app::Error::Checksum:
+            return "APP CRC mismatch";
+
+        case portaos::app::Error::Changed:
+            return "APP changed";
+
+        case portaos::app::Error::Memory:
+            return "APP RAM mismatch";
+    }
+
+    return "APP error";
+
+#else
+    (void) file;
+    (void) message;
+    return "APP needs AHB data";
+
+#endif
+}
+
+void service(Browser &browser, lacon::Object &root, lacon::Group &group, portaos::ControlsKeyboard &keyboard) {
+    portaos::Fat::Entry file;
+
+    if (browser->take_app(file)) {
+        if (portaos::controls::overflow())
+            portaos::stop(0xe006);
+
+        browser.reset();
+
+        char        message[32];
+        const char *result = load_app(file, message);
+
+        keyboard.reset();
+        portaos::controls::discard();
+        browser = open_browser(root, group, true);
+        browser->error(result);
+        return;
+    }
+
     if (!browser->requested())
         return;
 
@@ -84,13 +183,13 @@ void service(Browser &browser, lacon::Object &root, lacon::Group &group) {
 
         while (portaos::controls::poll(event)) {
             check(keyboard.feed(event));
-            service(browser, root, group);
+            service(browser, root, group, keyboard);
         }
 
         if (portaos::controls::overflow())
             portaos::stop(0xe006);
 
-        service(browser, root, group);
+        service(browser, root, group, keyboard);
 
         check(display.refresh());
         asm volatile("wfi");

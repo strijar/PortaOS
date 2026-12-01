@@ -15,8 +15,10 @@ CPLD проект не программирует.
 
 ## Текущая сборка и запись: M3 AHB data
 
-Единственный образ — **build/portaos_sd_xip.bin**, 60016 B: обычный SD-браузер
+Единственный образ — **build/portaos.bin**, 62952 B: обычный SD-браузер
 с горячим кодом в SRAM0 и данными/heap/стеком в AHB0.
+Выходные имена: portaos.elf, portaos.bin, portaos.map и portaos.ld.
+Внутренний CMake target portaos_sd_xip сохранён; аппаратная логика не менялась.
 AHB_DATA=ON. Владелец подтвердил SD-браузер в этой раскладке и повторное
 создание браузера через Rescan. Новые build-каталоги не создаём.
 
@@ -27,11 +29,11 @@ cmake --build build -j4
 # Войти в ROM DFU и временно запустить проверенный HackRF USB firmware:
 dfu-util --device 1fc9:000c --alt 0 --download /path/to/known-good-hackrf-one.dfu
 # Без промежуточного reset; исходный backup должен быть сохранён:
-hackrf_spiflash -w build/portaos_sd_xip.bin
-portaos_image_bytes=$(wc -c < build/portaos_sd_xip.bin)
+hackrf_spiflash -w build/portaos.bin
+portaos_image_bytes=$(wc -c < build/portaos.bin)
 portaos_read_bytes=$(( (portaos_image_bytes + 255) / 256 * 256 ))
 hackrf_spiflash -a 0 -l "$portaos_read_bytes" -r portaos-readback.bin &&
-    cmp -n "$portaos_image_bytes" build/portaos_sd_xip.bin portaos-readback.bin
+    cmp -n "$portaos_image_bytes" build/portaos.bin portaos-readback.bin
 ```
 
 После успешного сравнения — reset. Запись Flash стирает её целиком;
@@ -50,6 +52,102 @@ hackrf_spiflash -a 0 -l 1048576 -r hackrf-restored-readback.bin &&
     cmp hackrf-before-portaos.bin hackrf-restored-readback.bin
 ```
 
+## Первый запуск hello.app на PSP (ABI 1)
+
+Загрузка без исполнения ранее подтверждена владельцем: **Loaded; not run**,
+две CRC и readback данных/BSS успешны. Теперь подготовлен нормальный вход и
+возврат. **Владелец сообщил APP returned 42**: hello успешно выполнил проверки
+PSP/MSP, data/BSS, init/fini, локального destructor и FPU, затем вернулся.
+Ядро сверило восстановление CONTROL/PSP/MSP/PRIMASK и показало результат.
+Rescan, повторный запуск и дальнейшая работа входов также подтверждены владельцем.
+Старый load_test
+ABI draft 0 больше не является активным тестом; его генератор и артефакт убраны
+в /tmp/portaos-retired-load-test-716z23_r. Старый файл на SD должен отвергаться
+новой firmware как APP layout mismatch, без загрузки и исполнения.
+
+Сборка текущего единственного Flash BIN и приложения:
+
+```sh
+export PATH=$HOME/toolchain/xpack-arm-none-eabi-gcc-15.2.1-1.1/bin:$PATH
+cmake --build build -j4
+cmake -S tools/host-tests -B build/host -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/host -j4
+ctest --test-dir build/host --output-on-failure
+python3 apps/hello/build.py
+```
+
+Записать **build/portaos.bin (62952 B)** командами выше; скопировать
+**build/apps/hello.app (404 B)** на SD. ELF/MAP/raw-сегменты hello лежат в
+build/apps/hello/ для анализа, они не предназначены для копирования на карту
+или прошивки. Источники приложения — apps/hello/main.cpp, app.ld.in, build.py.
+Каждое следующее приложение получит свою подпапку apps/.
+
+В браузере выбрать hello.app и нажать Select/Right. Ожидается **APP returned 42**.
+После Rescan проверить папки и запустить hello ещё раз: результат должен быть
+тем же (данные и BSS перезагружаются). Это первый тест исполнения, не GUI-пример;
+hello не вызывает ядро для рисования, сообщение результата выводит сам браузер.
+
+| Результат hello | Что не прошло |
+|---|---|
+| -1 | ABI или размер Context |
+| -2 | CONTROL, PSP/выравнивание/границы стека или MSP вне резерва ядра |
+| -3 | начальные data/BSS |
+| -4 | операция FPU |
+| -5 | constructor, локальный destructor или fini callback |
+| 42 | все проверки hello прошли |
+
+APP invalid context означает попытку входа не из privileged Thread/MSP или
+активный lazy FP frame. APP context mismatch — несовпадение CONTROL/PSP/MSP/
+PRIMASK до и после вызова. Ошибки формата, карты, CRC, чтения и readback по-прежнему
+отображаются до entry. Normal return восстанавливает браузер с фокусом на Rescan.
+Старый ввод удаляется перед входом и после возврата; удержания требуют отпускания.
+
+Минимальный ABI определён в system/app_abi.hpp: M4 Thumb, AAPCS hard-float,
+`int32_t entry(const Context*)`. Context — четыре uint32: abi=1, size=16,
+stack_begin, stack_end. Он принадлежит ядру и действителен только на время
+вызова. Нет сервисов ядра, общего heap, объектов Lacon или callback-регистраций.
+App startup сам запускает init/fini и cleanup. Hello использует .init_array,
+локальный C++ destructor и .fini_array callback; полный libc/atexit runtime
+пока не предоставляется. Исключения через границу запрещены. Hello не требует
+exceptions/RTTI/allocator, поэтому собран freestanding без них и без libc.
+
+ASM bridge platform/lpc4320/app_call.S сохраняет r4-r11/LR, CONTROL, PSP,
+PRIMASK/BASEPRI/FAULTMASK, s16-s31, FPSCR и FPCCR. Кадр ядра на MSP — 144 B,
+выровнен на 8. На время приложения включены ASPEN/LSPEN, приложение выполняется
+privileged Thread на PSP; обычные IRQ продолжают использовать MSP обработчика,
+exception frame сохраняется на PSP. После нормального возврата bridge переключает
+SP обратно, восстанавливает FPU policy/контекст и маски. Последняя запись CONTROL
+идёт после всех FP-инструкций, чтобы восстановить исходный FPCA. Результат — r0.
+Перед вызовом выполняются DSB/ISB после записи кода в RAM.
+
+Это не MPU-изоляция и не аварийное восстановление: приложение обязано соблюдать
+AAPCS, не менять CONTROL/MSP/VTOR, clock/IRQ/FPU configuration и не оставлять
+ссылки в app RAM. HardFault, порча ядра и зависание приложения не превращаются
+в безопасный return. App stack минимум 2048 B, у hello 4096 B; это политика
+первого ABI, не доказательство достаточности для будущих GUI/DSP-приложений.
+
+Hello ELF/.app: **5368/404 B**. Секции: SRAM0 code 320 B (с таблицами init/fini),
+SRAM1 data 4 B + bss 12 B, PSP 10089000..1008a000 (4096 B). У приложения нет
+heap. __ramfunc_end по-прежнему 100020d8. Linker ASSERT контролируют переполнение
+кода/данных и отделение стека. Перелинковка выполняется по текущему firmware ELF;
+pack/validator проверяют итоговый файл. Идентификатор layout включает **ABI 1**.
+
+16 host-тестов проходят, включая отказ для ABI 0 и слишком малого стека.
+ARM-сборка, ELF/startup/XIP и 3 DFU + 3 XIP теста прошли. tools/check_app_call.py
+проверяет машинный код bridge: порядок смены SP/масок, save/restore, баланс
+144 B. Это структурная проверка, не эмуляция Cortex-M4/FPU и не аппаратный тест.
+Дизассемблер hello подтверждает Thumb entry, VFP multiply и вызовы init/fini.
+
+Новые файлы шага: system/app_abi.hpp, platform/lpc4320/app_call.S,
+apps/hello/main.cpp, app.ld.in, build.py, tools/check_app_call.py.
+Изменены system/sd_browser.cpp, storage/app_image.cpp, tools/app_pack.py,
+tools/test_app.py, CMakeLists.txt и документы. Lacon не менялся.
+Локальные references для архитектурных решений:
+[ChibiOS ARMCMx context](../portapack-mayhem.strijar/firmware/chibios/os/ports/GCC/ARMCMx/chcore_v7m.c),
+[PSP/FPU startup](../portapack-mayhem.strijar/firmware/chibios/os/ports/GCC/ARMCMx/crt0.c),
+[FPCCR definitions](../portapack-mayhem.strijar/firmware/chibios/os/ports/common/ARMCMx/nvic.h).
+Код bridge самостоятельный, ChibiOS scheduler/RTOS не импортирован.
+
 ## Текущий SD-браузер: данные в AHB0
 
 Ранний тест AHB сохранён, диагностический экран выключен. Владелец подтвердил
@@ -60,8 +158,8 @@ hackrf_spiflash -a 0 -l 1048576 -r hackrf-restored-readback.bin &&
 отдельные сценарии не перечислены. 13 host-тестов проходят, включая 128 циклов
 закрытия/открытия и удаление при удерживаемом Select.
 
-ELF/BIN **109040/60016 B**. Flash vectors/text/exidx/init 320/51176/8/4 B,
-плюс 4 B выравнивания; SRAM0 ramfunc 8408 B. AHB0 data/bss/heap/stack
+ELF/BIN **114716/62952 B**. Flash vectors/text/exidx/init 320/54112/8/4 B,
+плюс 4 B padding; SRAM0 ramfunc 8408 B. AHB0 data/bss/heap/stack
 96/4168/16384/8192 B, всего 28840 B. Между heap и stack 3928 B;
 это промежуток между резервами, а не свободное место внутри heap 16 KiB.
 SRAM1 используется лишь на раннем старте. Состояние браузера перенесено
@@ -141,6 +239,132 @@ nullptr с ненулевой capacity — ошибка. Seek, запись и �
 Изменены storage/fat.cpp, storage/fat.hpp, tools/test_fat.cpp и документация.
 Reference: [Mayhem FatFs f_open/f_read/get_fat](../portapack-mayhem.strijar/firmware/chibios-portapack/ext/fatfs/src/ff.c);
 реализация самостоятельная, код FatFs не переносился. Lacon не менялся.
+
+## Экспериментальный формат .app v1 и host-упаковщик
+
+Реализованы storage/app_image.cpp/.hpp, tools/app_pack.py и host check_app.
+Это проверка файла без записи по адресам сегментов и без запуска кода.
+Текущий ABI — 1 (entry/return, описание выше); формат не объявлен стабильным SDK.
+Все числа little-endian uint32, структуры читаются побайтно без cast/packing.
+
+| Offset | Поле заголовка (40 B) |
+|---:|---|
+| 0 | 8 байт `PORTAPP` и нулевой байт |
+| 8 | version = 1 |
+| 12 | layout_id |
+| 16 | полный размер файла |
+| 20 | число сегментов, 1..8 |
+| 24 | Thumb entry |
+| 28 / 32 | stack_begin / stack_end (полуоткрытый диапазон) |
+| 36 | CRC32 файла с обнулёнными байтами 36..39 |
+
+После заголовка идут N записей по 20 B: file_offset, load_address, filesz,
+memsz, flags. Flags=0 для данных, 1 для исполняемого сегмента, прочее отвергается.
+Payload идёт сразу после таблицы в порядке записей, без промежутков и trailer.
+BSS-only сегмент имеет filesz=0; memsz всегда положителен. Адрес сегмента
+выровнен на 4 B, стек — на 8 B. Стек не пересекается с сегментами и помещается
+в один разрешённый банк. Минимальный рабочий размер стека определит entry/API;
+нынешняя проверка геометрии не доказывает достаточность стека для выполнения.
+Entry должен быть Thumb-адресом с минимум двумя файловыми байтами в code
+сегменте. Исполняемость не проверяется MPU; CRC не является подписью.
+
+CRC32 — IEEE reflected polynomial edb88320, init/final XOR ffffffff
+(совместимо с Python zlib.crc32). layout_id — такая же CRC от десяти LE32:
+version=1, ABI=1, hot_end, 10018000, 10080000, 1008a000,
+20008000, 2000c000, 2000c000, 20010000. Это проверка совпадения карты,
+не криптографический идентификатор и не разрешение на будущий ABI.
+При несовместимом изменении API ABI должен измениться вместе с упаковщиком/валидатором.
+
+hot_end берётся упаковщиком из __ramfunc_end доверенного firmware ELF;
+проверяются также __data_start=20000000 и __stack_top=20008000.
+На устройстве будущее подключение обязано брать hot_end из linker symbol ядра,
+не из файла или SD manifest. Никаких адресов ядра файл разрешить себе не может.
+
+validate использует точный последовательный Reader и буфер 128 B. Проверяет
+таблицу и CRC всего файла; только при успехе выдаёт Image (176 B), при любой
+ошибке выход очищен. Файл больше 200 KiB + максимальная таблица/заголовок
+отвергается до чтения. Кадр validate на ARM GCC15.2.1 -Os — 400 B по
+-fstack-usage; вызываемые функции и FAT reader в эту цифру не входят.
+Heap не используется. Загрузчик ниже выполняет повторное чтение с проверкой metadata и CRC.
+Нельзя считать один первый проход защитой от замены карты.
+
+Manifest упаковщика содержит entry, stack_begin, stack_end и массив segments.
+В сегменте: address, memory_size, flags (по умолчанию 0), file (необязателен
+для BSS). file задаётся относительно manifest. Числа могут быть десятичными
+JSON numbers либо строками `0x...`. Это упаковка уже связанных raw-сегментов;
+импорт ELF приложения, релокации, constructors и startup SDK ещё не реализованы.
+
+```sh
+cmake -S tools/host-tests -B build/host -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/host -j4
+ctest --test-dir build/host --output-on-failure
+# После подготовки manifest и raw-сегментов приложения:
+python3 tools/app_pack.py /path/to/app.json /path/to/output.app \
+  --firmware build/portaos.elf \
+  --nm "$HOME/toolchain/xpack-arm-none-eabi-gcc-15.2.1-1.1/bin/arm-none-eabi-nm" \
+  --validator build/host/check_app
+```
+
+Упаковщик сначала проверяет временный файл тем же C++-валидатором, затем
+записывает output. Отказ валидации не перезаписывает существующий output.
+Тестовые .app создаются во временных каталогах; нового образа для прошивки нет.
+
+15 host-тестов прошли: Python/C++ roundtrip, payload больше буфера, 8 сегментов,
+короткие чтения заголовка/таблицы/payload, CRC, переполнения, адреса ядра/Flash/MMIO,
+пересечения, entry в BSS/без Thumb и несовместимость карты. Валидатор отдельно
+скомпилирован для Cortex-M4, но в firmware ещё не вызывается и не включён.
+Размеры firmware прежние: ELF/BIN 109040/60016 B. Аппаратной проверки .app нет.
+Reference — локальный Mayhem loader/layout, ссылки в разделе карты ниже;
+код не переносился. Lacon не менялся.
+
+## Загрузка .app с FAT без исполнения: программная проверка
+
+storage/app_load.cpp связывает Fat::open/read с валидатором. Вход — mounted Fat,
+Entry, доверенный hot_end, callback Map и выходной Image. Первый проход читает
+весь файл и проверяет CRC без обращения к целевой памяти. После успеха Map
+разрешает каждый проверенный сегмент в writable pointer; все указатели должны
+быть получены до первой записи. В host-тесте это ограниченные массивы с защитными
+байтами. Для устройства такой адаптер ещё не подключён: он должен сопоставлять
+проверенные адреса реальной RAM, не выдавая память ядра и не создавая alias.
+
+Второй open заново проверяет цепочку FAT. Заголовок и таблица сравниваются
+побайтно с первым проходом, включая CRC; несовпадение возвращает Changed до
+копирования payload. Данные копируются только по адресам первого проверенного
+плана, через существующий буфер валидатора 128 B и секторный буфер FAT 512 B.
+Полной копии файла нет; дополнительно сохраняются до 200 B metadata, таблица
+сегментов и указатели назначений. CRC повторно считается по всему второму проходу.
+Затем обнуляется хвост memsz-filesz каждого сегмента, включая BSS-only сегменты.
+Стек приложения пока не заполняется и не используется.
+
+На любом отказе Image очищен, файл закрыт; при ошибке во время второго payload
+RAM может содержать частичные данные, но BSS ещё не очищается и вход в приложение
+запрещён. Отката RAM нет. Изменённый payload отвергается CRC; это обнаружение
+повреждений, а не криптографическая защита от намеренных коллизий. Ошибки Fat
+возвращаются как Io загрузчика; подробность остаётся в Fat::error(). Map —
+доверенный адаптер: он не должен изменять состояние загрузчика или выдавать
+пересекающиеся/недостаточные host-буферы для разных физических диапазонов.
+
+16 host-тестов прошли. Сквозной тест Python packer → фрагментированный FAT16/32
+→ C++ loader проверяет code/data/BSS, границы буферов, ошибку CRC первого прохода
+без вызова Map, изменение metadata/payload между проходами, отказ mapping,
+ошибки повторного open и чтения данных, пустой Image и закрытый файл при ошибке.
+Загрузчик также прошёл ASan/UBSan (detect_leaks=0). ARM GCC15.2.1 -Os компилирует
+код без предупреждений: кадр load 480 B, callback read 48 B; validate 400 B
+и дальнейшие вызовы/Fat/объекты вызывающего кода добавляются к полному стеку.
+Это отчёт компилятора, не аппаратный watermark.
+
+Новые файлы: storage/app_load.cpp/.hpp, tools/test_app_load.cpp/.py.
+Изменены app_image.hpp (ошибка Changed), tools/host-tests/CMakeLists.txt и документы.
+Reference: [Mayhem segment loading](../portapack-mayhem.strijar/firmware/application/ui_external_items_menu_loader.cpp);
+код не переносился. Lacon не менялся. Записи SD/Flash и исполнения app нет.
+На момент этого host-этапа firmware ещё не вызывала loader; последующее
+подключение и актуальные размеры описаны в начале документа.
+
+Выбор .app и физическая RAM теперь подключены (актуальная проверка выше).
+Копирование/BSS подтверждено сообщением владельца Loaded; not run.
+PSP bridge и первый запуск apps/hello подтверждены возвратом 42;
+Rescan и повторный запуск также подтверждены владельцем.
+Команды host-проверки приведены выше, сборка/DFU — в начале документа.
 
 ## Карта памяти первого .app: проект после проверки AHB и Rescan
 
@@ -231,8 +455,10 @@ heap/stack по показаниям прежнего диагностическ
 их будущая память должна входить в общий бюджет, а не добавляться поверх него.
 
 Последовательное чтение FAT16/32 уже проверено на host (см. выше).
-Следующий шаг — parser/packer .app с проверками сегментов, затем
-ASM entry/return и hello.app на устройстве. Статус каждого шага отдельный.
+Parser/packer уже проверены на host (см. выше). Связка FAT reader с validate и загрузкой сегментов уже проверена на host.
+Физическая загрузка подтверждена; entry/return и hello.app подготовлены.
+Первый APP returned 42, повторный запуск после Rescan и управление
+подтверждены владельцем (см. начало документа).
 
 Источники решения: [runtime.cpp](platform/lpc4320/runtime.cpp),
 [xip.ld](platform/lpc4320/xip.ld), [GUI lifetime](system/main.cpp),

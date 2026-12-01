@@ -231,5 +231,37 @@ int main() {
     }
 
     assert(receiver.click == 1 && receiver.lost == 0);
+    // Transition to another screen discards old input and held activation.
+    assert(keyboard.feed({ 4, 1 }));
+    keyboard.reset();
+    assert(keyboard.feed({ 4, 0 }));
+    assert(receiver.click == 1);
+    assert(keyboard.feed({ 4, 1 }) && keyboard.feed({ 4, 0 }));
+    assert(receiver.click == 2);
+
+    {
+        portaos::controls::Decoder fresh;
+        portaos::controls::Event   event;
+
+        fresh.seed(0);
+        for (unsigned i = 0; i < 10; ++i)
+            fresh.sample(16);
+        for (unsigned i = 0; i < 40; ++i)
+            cycle(fresh, true);
+        assert(fresh.overflow());
+
+        fresh.discard(16);
+        assert(!fresh.pop(event) && !fresh.overflow());
+        for (unsigned i = 0; i < 20; ++i)
+            fresh.sample(16);
+        assert(!fresh.pop(event));
+        for (unsigned i = 0; i < 10; ++i)
+            fresh.sample(0);
+        assert(fresh.pop(event) && event.button == 4 && event.value == 0);
+        for (unsigned i = 0; i < 10; ++i)
+            fresh.sample(16);
+        assert(fresh.pop(event) && event.button == 4 && event.value == 1);
+    }
+
     std::puts("controls: debounce, quadrature, queue and Lacon events passed");
 }

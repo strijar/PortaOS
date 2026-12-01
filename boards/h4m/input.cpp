@@ -17,9 +17,11 @@ namespace portaos::controls {
 
 void start() noexcept {
     // Called once after LCD initialization/rendering, with PRIMASK still set.
+
     decoder.seed(lcd::read_controls());
 
     // Do not inherit enabled/pending external interrupts from ROM DFU.
+
     reg(0xe000e180) = 0xffffffff; // NVIC ICER0/1: 64 peripheral vector slots.
     reg(0xe000e184) = 0xffffffff;
     reg(0xe000e280) = 0xffffffff; // NVIC ICPR0/1.
@@ -30,7 +32,14 @@ void start() noexcept {
     reg(0xe000e018) = 0;
     reg(0xe000ed04) = (1u << 25) | (1u << 27); // ICSR PENDSTCLR | PENDSVCLR.
     reg(0xe000e010) = 7;                       // ENABLE | TICKINT | CLKSOURCE.
+
     asm volatile("dsb\n isb\n cpsie i" ::: "memory");
+}
+
+void discard() noexcept {
+    InterruptGuard guard;
+
+    decoder.discard(lcd::read_controls());
 }
 
 bool poll(Event &event) noexcept {
