@@ -1,7 +1,7 @@
 #include "system/input_screen.hpp"
 #include "system/controls_keyboard.hpp"
 #include "display/display.hpp"
-#include "lacon/examples/bitmap_font/demo_font.hpp"
+#include "fonts/fonts.hpp"
 #include <cassert>
 #include <cstdlib>
 #include <cstdio>
@@ -51,7 +51,8 @@ void compare_full(lacon::Display &display, Counter &output) {
 }
 
 int main() {
-    lacon::Font               font(demo_font_data);
+    lacon::Font               font(portaos::jetbrains_16);
+    lacon::Font               small(portaos::jetbrains_12);
     lacon::Object             root;
     lacon::Group              group;
     portaos::InputScreen      screen;
@@ -77,7 +78,7 @@ int main() {
     assert(root.set_local_style(lacon::StyleProperty::BgColor, lacon::Color::hex(0x102030)));
     assert(root.set_local_style(lacon::StyleProperty::BgOpacity, 255));
     assert(buffer.attach(pixels, sizeof(pixels), 240, 8, lacon::ColorFormat::RGB565));
-    assert(screen.init(root, font, group));
+    assert(screen.init(root, font, small, group));
 
     lacon::Display display(root, buffer, output, { 240, 320 });
 

@@ -1,5 +1,6 @@
 #include "input_test.hpp"
 #include "input_screen.hpp"
+#include "fonts/fonts.hpp"
 #include "controls_keyboard.hpp"
 #include "boards/h4m/lcd.hpp"
 #include "platform/lpc4320/platform.hpp"
@@ -8,11 +9,12 @@
 uint32_t lcd_flush_cycles = 0;
 
 [[noreturn]] void input_test(lacon::Object &root, lacon::Font &font, lacon::Display &display) {
+    lacon::Font               small(portaos::jetbrains_12);
     portaos::InputScreen      screen;
     lacon::Group              group;
     portaos::ControlsKeyboard keyboard(group);
 
-    if (!keyboard.valid() || !screen.init(root, font, group))
+    if (!small.valid() || !keyboard.valid() || !screen.init(root, font, small, group))
         portaos::stop(0xe004);
 
     if (!portaos::cycle_counter_start())

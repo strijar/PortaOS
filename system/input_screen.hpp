@@ -14,18 +14,18 @@ namespace portaos {
 
 class InputScreen {
   public:
-    bool init(lacon::Object &root, lacon::Font &font, lacon::Group &group) noexcept {
+    bool init(lacon::Object &root, lacon::Font &font, lacon::Font &small, lacon::Group &group) noexcept {
         key_ = label(root, font, "Key: -", 76);
         turn_ = counter(root, font, "Turn:", 112);
         down_ = counter(root, font, "Down:", 148);
         up_ = counter(root, font, "Up:", 184);
         click_ = counter(root, font, "Click:", 220);
-        timing_ = label(root, font, core_mhz == 96 ? "96 MHz S/O/F" : "12 MHz S/O/F", 0);
+        timing_ = label(root, small, core_mhz == 96 ? "96 MHz S/O/F" : "12 MHz S/O/F", 0);
 
 #if PORTAOS_XIP
-        detail_ = label(root, font, "D/L/P ms", 36);
+        detail_ = label(root, small, "D/L/P ms", 36);
 #else
-        detail_ = label(root, font, "D/L ms P us", 36);
+        detail_ = label(root, small, "D/L ms P us", 36);
 #endif
 
         auto *button = new (std::nothrow) lacon::Button(&root);
@@ -35,7 +35,7 @@ class InputScreen {
                button->set_local_style(lacon::StyleProperty::BgOpacity, 255) &&
                button->set_local_style(lacon::StyleProperty::BgColor, lacon::Color::hex(0x305070)) &&
                button->set_local_style(lacon::StyleProperty::BgColor, lacon::Color::hex(0x308050), { lacon::Part::Main, lacon::State::Pressed }) &&
-               label(*button, font, "Select", 5) &&
+               label(*button, font, "Select", 15) &&
                button->add_event_handler<&InputScreen::key>(lacon::EventCode::Key, this) &&
                button->add_event_handler<&InputScreen::down>(lacon::EventCode::Pressed, this) &&
                button->add_event_handler<&InputScreen::up>(lacon::EventCode::Released, this) &&

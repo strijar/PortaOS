@@ -17,7 +17,7 @@ CPLD проект не программирует.
 
 Единственный рабочий каталог — `build/`, образ для записи —
 **`build/portaos_input_xip.bin`**. XIP, FAST_SPIFI и RAM_HOT_CODE включены
-по умолчанию. После проверки памяти MEMORY_DIAGNOSTICS возвращён в OFF,
+по умолчанию. После проверки двух шрифтов MEMORY_DIAGNOSTICS возвращён в OFF,
 CACHE_DIAGNOSTICS также выключен.
 Новые каталоги для вариантов не создаём. Старые build-каталоги, включая
 readback-файлы владельца, перенесены в `/tmp/portaos-build-archive-xl2anh3g`.
@@ -37,20 +37,37 @@ RAM, Stack на 64 B больше ранее сообщённых RAM 3516 B; о
 4612 B stack. Резервы 16 KiB/8 KiB не уменьшены; watermark — оценка,
 не гарантия от переполнения. Основная проверка XIP пройдена в этом объёме.
 
-В build/ возвращён обычный экран времени. Его BIN побитно совпадает с
-проверенным timing-образом, векторы повторно проверены при сборке.
-ELF/BIN **113844/68168 B**. Flash vectors/text/exidx: 320/59376/8 B;
-SRAM0 ramfunc: 8368 B; SRAM1 data/bss/heap/stack: 96/4040/16384/8192 B,
-всего с резервами 28712 B. Загрузочные копии ramfunc/data также во Flash.
-Диагностическая сборка имела ELF/BIN 114204/68264 B, bss 4048 B,
-SRAM1 28720 B; её аппаратные показания приведены выше.
+Сейчас build/portaos_input_xip.bin содержит **новые JetBrains Mono 16/12 px**:
+16 px для основного текста и кнопки Select, 12 px для диагностики. В исходных
+экспортах есть ASCII и знак градуса, но нет кириллицы. Полный framebuffer и
+LVGL runtime не добавлены; Lacon не изменён. Старые измерения выше относятся
+к Montserrat 28. Владелец подтвердил читаемость нового экрана: «Смотрится
+хорошо», S8/O16/F11 ms, то есть 35 ms на измеренный refresh. S уменьшилось
+на 7 ms, O/F прежние; press/release не уточнён. Владелец также сообщил
+Heap 4040 B / Stack 3548 B: на 836/32 B меньше Montserrat 28. До резервов
+остаётся 12344/4644 B соответственно; резервы не уменьшены. Stack watermark
+остаётся оценкой глубины записей, а не гарантией от переполнения.
+
+Текущий образ снова показывает **S/O/F**. ELF/BIN **101380/54536 B**.
+Flash vectors/text/exidx: 320/45740/8 B; SRAM0 ramfunc: 8368 B;
+SRAM1 data/bss/heap/stack: 96/4040/16384/8192 B, всего с резервами
+28712 B. Перед .data — 4 B выравнивания; копии ramfunc/data также во Flash.
+Диагностический вариант имел ELF/BIN 101740/54640 B и SRAM1 28720 B.
+10 host-тестов (включая все 192 глифа и partial/full отрисовку), 3 DFU- и
+3 XIP-теста прошли. Векторы/границы linker проверены сборкой.
+Исходники и воспроизводимое преобразование — [fonts/README.md](fonts/README.md).
+Изменены CMakeLists.txt, system/main.cpp, system/input_test.cpp,
+system/input_screen.hpp, host-tests/CMakeLists.txt, test_refresh.cpp,
+profile_refresh.cpp и документация; добавлены fonts/fonts.hpp, две native
+таблицы .cpp, tools/convert_fonts.py и tools/test_fonts.cpp.
+
 Reference: [ChibiOS stack fill](../portapack-mayhem.strijar/firmware/chibios/os/kernel/include/chdebug.h),
 [HackRF memory map](../portapack-mayhem.strijar/hackrf/firmware/common/LPC4320_M4_memory.ld),
 [PortaOS runtime](platform/lpc4320/runtime.cpp),
 [startup](platform/lpc4320/startup.S). Алгоритм диагностики не изменён;
 его ограничения описаны в разделе «Диагностика памяти M2» ниже.
 
-Для повторного измерения памяти, если понадобится, в том же каталоге:
+Для повторного замера памяти, если понадобится, в том же каталоге:
 
 ```sh
 cmake -S . -B build -DPORTAOS_MEMORY_DIAGNOSTICS=ON

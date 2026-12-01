@@ -8,7 +8,7 @@
 #if PORTAOS_GUI
 #include "display/display.hpp"
 #include "widgets/label.hpp"
-#include "lacon/examples/bitmap_font/demo_font.hpp"
+#include "fonts/fonts.hpp"
 #include <new>
 
 namespace {
@@ -55,7 +55,7 @@ bool label(lacon::Object &parent, lacon::Font &font, const char *text, int y) no
 #endif
 
 [[noreturn]] void gui() {
-    lacon::Font       font(demo_font_data);
+    lacon::Font       font(portaos::jetbrains_16);
     lacon::Object     root;
     lacon::DrawBuffer buffer;
     LcdOutput         output;

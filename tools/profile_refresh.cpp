@@ -3,7 +3,7 @@
 #include "system/render_profile.hpp"
 #include <initializer_list>
 #include "display/display.hpp"
-#include "lacon/examples/bitmap_font/demo_font.hpp"
+#include "fonts/fonts.hpp"
 #include <cassert>
 #include <chrono>
 #include <cstdio>
@@ -29,7 +29,8 @@ class Sink : public lacon::DisplayOutput {
 
 int main(int argc, char **argv) {
     const unsigned            iterations = argc > 1 ? unsigned(std::strtoul(argv[1], nullptr, 10)) : 2000;
-    lacon::Font               font(demo_font_data);
+    lacon::Font               font(portaos::jetbrains_16);
+    lacon::Font               small(portaos::jetbrains_12);
     lacon::Object             root;
     lacon::Group              group;
     portaos::InputScreen      screen;
@@ -43,7 +44,7 @@ int main(int argc, char **argv) {
     assert(root.set_local_style(lacon::StyleProperty::BgColor, lacon::Color::hex(0x102030)));
     assert(root.set_local_style(lacon::StyleProperty::BgOpacity, 255));
     assert(buffer.attach(pixels, sizeof(pixels), 240, 8, lacon::ColorFormat::RGB565));
-    assert(screen.init(root, font, group));
+    assert(screen.init(root, font, small, group));
 
     lacon::Display display(root, buffer, output, { 240, 320 });
 
