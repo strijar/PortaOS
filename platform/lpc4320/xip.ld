@@ -21,6 +21,7 @@ MEMORY {
 SECTIONS {
     .vectors : { KEEP(*(.vectors)) } > IMAGE
     .text : { @PORTAOS_XIP_FLASH_TEXT@ *(.rodata*) . = ALIGN(4); } > IMAGE
+    .build_id : { __kernel_build_id = . + 16; KEEP(*(.note.gnu.build-id)) } > IMAGE
     .ARM.extab : { *(.ARM.extab*) } > IMAGE
     .ARM.exidx : {
         __exidx_start = .; *(.ARM.exidx*) __exidx_end = .;
@@ -79,3 +80,5 @@ ASSERT(ORIGIN(RAM) != 0x20000000 || LENGTH(RAM) == 32K, "AHB data must fit AHB0"
 ASSERT(ORIGIN(RAM) != ORIGIN(CODE_RAM), "Code/data banks overlap")
 ASSERT(__boot_stack_bottom >= 0x10080000 && __boot_stack_top <= 0x1008a000, "Boot stack outside SRAM1")
 ASSERT((__boot_stack_top & 7) == 0, "Boot stack alignment")
+
+ASSERT(SIZEOF(.build_id) == 0 || SIZEOF(.build_id) == 36, "Expected GNU SHA1 build-id")

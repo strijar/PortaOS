@@ -25,9 +25,10 @@ set(LACON_USE_PNG OFF CACHE BOOL "" FORCE)
 set(LACON_RENDER_TARGET RGB565 CACHE STRING "" FORCE)
 set(LACON_BUILD_SDL_EXAMPLE OFF CACHE BOOL "" FORCE)
 set(LACON_BUILD_PYTHON OFF CACHE BOOL "" FORCE)
-set(LACON_BUILD_EXTRA OFF CACHE BOOL "" FORCE)
+set(LACON_BUILD_EXTRA ON CACHE BOOL "" FORCE)
 add_subdirectory(lacon EXCLUDE_FROM_ALL)
 target_compile_options(lacon PRIVATE -Os -ffunction-sections -fdata-sections)
+target_compile_options(lacon_extra PRIVATE -Os -ffunction-sections -fdata-sections)
 include(cmake/lacon-speed.cmake)
 include(cmake/render-profile.cmake)
 
@@ -90,6 +91,35 @@ foreach(target IN LISTS portaos_targets)
         platform/lpc4320/platform.cpp
         boards/h4m/lcd.cpp
         system/main.cpp)
+    if(target STREQUAL "portaos_sd_xip" AND PORTAOS_XIP_AHB_DATA)
+        set(export_args --nm ${CMAKE_NM}
+            --archive $<TARGET_FILE:lacon> --archive $<TARGET_FILE:lacon_extra>
+            --keep ${CMAKE_CURRENT_BINARY_DIR}/kernel-keep.rsp)
+        add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/kernel-keep.rsp
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/kernel_exports.py ${export_args}
+            DEPENDS lacon lacon_extra tools/kernel_exports.py VERBATIM)
+        add_custom_target(kernel_exports DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/kernel-keep.rsp)
+        add_dependencies(${target} kernel_exports)
+        target_link_libraries(${target} PRIVATE lacon_extra)
+        target_link_options(${target} PRIVATE "-Wl,@${CMAKE_CURRENT_BINARY_DIR}/kernel-keep.rsp" "-Wl,--build-id=sha1")
+        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/kernel-keep.rsp)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/kernel_exports.py ${export_args}
+                --elf $<TARGET_FILE:${target}> --output ${CMAKE_CURRENT_BINARY_DIR}/kernel-symbols.S
+            COMMAND ${CMAKE_C_COMPILER} -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard -c ${CMAKE_CURRENT_BINARY_DIR}/kernel-symbols.S
+                -o ${CMAKE_CURRENT_BINARY_DIR}/kernel-symbols.o VERBATIM)
+        # Same-build C++ imports: always publish a matching app after the kernel.
+        # Only the host validator is needed here, not the full host test suite.
+        add_custom_target(apps ALL
+            COMMAND ${CMAKE_COMMAND} -S ${CMAKE_CURRENT_SOURCE_DIR}/tools/host-tests
+                -B ${CMAKE_CURRENT_BINARY_DIR}/host -DCMAKE_BUILD_TYPE=Debug
+            COMMAND ${CMAKE_COMMAND} -E env --unset=MAKEFLAGS --unset=MFLAGS
+                ${CMAKE_COMMAND} --build ${CMAKE_CURRENT_BINARY_DIR}/host --target check_app --parallel 1
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/apps/hello/build.py
+                --firmware $<TARGET_FILE:${target}> --validator ${CMAKE_CURRENT_BINARY_DIR}/host/check_app
+            DEPENDS ${target} VERBATIM)
+
+    endif()
     target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_compile_options(${target} PRIVATE -Os -ffunction-sections -fdata-sections
         -Wall -Wextra -Wpedantic)
@@ -109,7 +139,7 @@ foreach(target IN LISTS portaos_targets)
     endif()
     if(target MATCHES "^portaos_(input_|sd_)")
         if(target STREQUAL "portaos_sd_xip")
-            target_sources(${target} PRIVATE boards/h4m/sd.cpp storage/fat.cpp storage/app_image.cpp storage/app_load.cpp system/theme.cpp system/sd_browser.cpp boards/h4m/controls.cpp boards/h4m/input.cpp)
+            target_sources(${target} PRIVATE boards/h4m/sd.cpp storage/fat.cpp storage/app_image.cpp storage/app_load.cpp system/theme.cpp system/app_gui.cpp system/sd_browser.cpp boards/h4m/controls.cpp boards/h4m/input.cpp)
             target_compile_definitions(${target} PRIVATE PORTAOS_SD_BROWSER=1)
         elseif(target MATCHES "_xip$" AND PORTAOS_XIP_CACHE_DIAGNOSTICS)
             target_sources(${target} PRIVATE platform/lpc4320/spifi_probe.cpp system/cache_test.cpp)

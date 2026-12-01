@@ -7,6 +7,7 @@ import struct
 import subprocess
 import tempfile
 import zlib
+from kernel_exports import Elf
 
 
 def number(value):
@@ -16,13 +17,15 @@ def number(value):
     return n
 
 
-def layout_id(hot_end):
-    return zlib.crc32(struct.pack('<10I', 1, 1, hot_end, 0x10018000,
+def layout_id(hot_end, build_id=bytes(20)):
+    if len(build_id) != 20:
+        raise ValueError("kernel build-id must be 20 bytes")
+    return zlib.crc32(struct.pack('<10I', 1, 3, hot_end, 0x10018000,
                                 0x10080000, 0x1008a000, 0x20008000,
-                                0x2000c000, 0x2000c000, 0x20010000))
+                                0x2000c000, 0x2000c000, 0x20010000) + build_id)
 
 
-def pack(manifest, directory, hot_end):
+def pack(manifest, directory, hot_end, build_id=bytes(20)):
     segments = manifest['segments']
     if not 1 <= len(segments) <= 8:
         raise ValueError('expected 1..8 segments')
@@ -37,7 +40,7 @@ def pack(manifest, directory, hot_end):
                              number(segment['memory_size']), number(segment.get('flags', 0)))
         payload += data
         offset += len(data)
-    image = bytearray(struct.pack('<8s8I', b'PORTAPP\0', 1, layout_id(hot_end), offset,
+    image = bytearray(struct.pack('<8s8I', b'PORTAPP\0', 1, layout_id(hot_end, build_id), offset,
                                  len(segments), number(manifest['entry']),
                                  number(manifest['stack_begin']), number(manifest['stack_end']), 0))
     image += table + payload
@@ -66,11 +69,12 @@ def main():
     args = parser.parse_args()
     try:
         hot_end = firmware_hot_end(args.firmware, args.nm)
-        image = pack(json.loads(args.manifest.read_text()), args.manifest.parent, hot_end)
+        build_id = Elf(args.firmware).build_id()
+        image = pack(json.loads(args.manifest.read_text()), args.manifest.parent, hot_end, build_id)
         with tempfile.TemporaryDirectory(prefix='portaos-app-') as tmp:
             candidate = Path(tmp) / 'candidate.app'
             candidate.write_bytes(image)
-            subprocess.run([str(args.validator.resolve()), str(candidate), hex(hot_end)], check=True)
+            subprocess.run([str(args.validator.resolve()), str(candidate), hex(hot_end), build_id.hex()], check=True)
         args.output.write_bytes(image)
     except (OSError, ValueError, KeyError, TypeError, struct.error, subprocess.SubprocessError) as error:
         parser.exit(1, f'app pack: {error}\n')

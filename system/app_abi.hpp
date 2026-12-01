@@ -2,22 +2,66 @@
 
 #include <cstdint>
 
+namespace lacon {
+
+class Object;
+class Group;
+class Style;
+}
+
 namespace portaos::app {
 
-// ABI 1: privileged M4, AAPCS hard-float, one normal return on PSP.
-// No kernel services, allocation ownership or C++ objects cross this boundary.
+// ABI 3: same-build C++ objects, M4 AAPCS hard-float, privileged entry on PSP.
 
-constexpr uint32_t Abi = 1, MinimumStack = 2048;
+constexpr uint32_t Abi = 3, MinimumStack = 2048;
 
-struct Context {
-    uint32_t abi, size, stack_begin, stack_end;
+struct Styles {
+    const lacon::Style *screen, *title, *small, *button, *focus, *pressed, *row;
 };
 
-static_assert(sizeof(Context) == 16);
+// Root/group/styles are borrowed from the kernel. Widgets use the kernel's
+// new/delete and must belong to root's tree. Never delete root/group/styles.
+// pump dispatches input synchronously into app callbacks, refreshes, and yields.
+// close must run outside dispatch, before app callback contexts/styles die.
+// After close, no GUI calls are allowed; independent resources are app-owned.
 
-// Caller is privileged Thread mode on MSP, after successful load/readback.
-// App must preserve CONTROL, MSP, interrupt/clock/FPU configuration and VTOR.
-// No callbacks or pointers into app RAM may survive return. Faults are fatal.
+struct Gui {
+    lacon::Object *root;
+    lacon::Group  *group;
+    const Styles  *styles;
+    void          *cookie;
+    bool (*pump)(void *);
+    void (*close)(void *);
+};
+
+struct Context {
+    uint32_t   abi, size, stack_begin, stack_end;
+    const Gui *gui;
+};
+
+static_assert(sizeof(Context) == 16 + sizeof(void *));
+
+// Declare after objects borrowed by widgets: cleanup then precedes their death.
+
+class GuiScope {
+  public:
+    explicit GuiScope(const Gui &gui) noexcept
+        : gui_(gui) {
+    }
+
+    ~GuiScope() noexcept {
+        gui_.close(gui_.cookie);
+    }
+
+    GuiScope(const GuiScope &) = delete;
+    GuiScope &operator=(const GuiScope &) = delete;
+
+  private:
+    const Gui &gui_;
+};
+
+// App preserves CONTROL/MSP/VTOR, clock/IRQ/FPU configuration. No app pointers
+// may survive return. Faults are fatal; this is not an isolation boundary.
 
 extern "C" int32_t portaos_app_call(uint32_t entry, uint32_t stack_top, const Context *context) noexcept;
 

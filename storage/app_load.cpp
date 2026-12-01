@@ -69,7 +69,7 @@ bool read(void *context, uint8_t *buffer, size_t count) {
 
 }
 
-Error load(Fat &volume, const Fat::Entry &file, uint32_t hot_end, Map map, void *target, Image &image) noexcept {
+Error load(Fat &volume, const Fat::Entry &file, uint32_t hot_end, Map map, void *target, Image &image, const uint8_t *build_id) noexcept {
     image = {};
     volume.close();
 
@@ -80,7 +80,7 @@ Error load(Fat &volume, const Fat::Entry &file, uint32_t hot_end, Map map, void 
         return Error::Io;
 
     Transfer transfer { volume };
-    Error    result = validate(read, &transfer, file.size, hot_end, transfer.plan);
+    Error    result = validate(read, &transfer, file.size, hot_end, transfer.plan, build_id);
 
     if (result == Error::None) {
         for (uint32_t i = 0; i < transfer.plan.count; ++i) {
@@ -102,7 +102,7 @@ Error load(Fat &volume, const Fat::Entry &file, uint32_t hot_end, Map map, void 
         if (!volume.open(file))
             result = Error::Io;
         else
-            result = validate(read, &transfer, file.size, hot_end, image);
+            result = validate(read, &transfer, file.size, hot_end, image, build_id);
 
         if (transfer.changed)
             result = Error::Changed;

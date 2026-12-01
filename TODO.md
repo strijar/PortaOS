@@ -1,10 +1,9 @@
 # PortaOS — актуальный план
 
-Текущий согласованный этап — **M3, первый шаг: SD/FAT только на чтение и
-список файлов**. Переход разрешён владельцем после M2/XIP и шрифтов.
+Текущий согласованный этап — **M3: launcher и прямой C++ API приложений**. Переход разрешён владельцем после M2/XIP и шрифтов.
 Цветовая схема — brass_gui/rootfs/usr/share/brass/python/style.py;
-общие статические стили настраиваются один раз. Следующие шаги M3
-(loader/SDK/ABI) пока не начаты.
+Общие статические стили настраиваются один раз. SD/FAT, loader и GUI ABI 2
+подтверждены владельцем; подготовлен ABI 3 с объектами Lacon и экспортом ядра.
 
 ## M0 — подготовка: выполнено по исходникам и программным проверкам
 
@@ -174,7 +173,7 @@ data/bss/heap/stack 96/4040/16384/8192 B (28712 B). Flash агентом не з
   Исходный TTF/license notices не представлены; происхождение
   модификации Awesome не установлено.
 
-## M3 — SD/FAT и общий GUI: начато, нужен аппаратный тест
+## M3 — SD/FAT, launcher и общий GUI: работа ABI 3 подтверждена
 
 - [x] Изучены Mayhem board.cpp/gpio.hpp, LPC43xx sdc_lld.c/lpc43xx.inc,
   ChibiOS SD init/CSD и FatFs BPB/цепочки; NXP UM10503 глава 21.
@@ -363,8 +362,8 @@ data/bss/heap/stack 96/4040/16384/8192 B (28712 B). Flash агентом не з
   активации .APP/.app, сброса удержания/очереди/overflow и возврата без старого click.
 - [x] Владелец сообщил Loaded; not run: аппаратно подтверждён успешный
   путь загрузки, обе проверки CRC и readback данных/BSS. Entry не вызывался.
-- [ ] Дополнительная аппаратная проверка: Rescan и повторная загрузка,
-  отказ для повреждённого файла; эти сценарии отдельно не подтверждены.
+- [ ] Дополнительная аппаратная проверка: отказ для повреждённого файла.
+  Rescan и повторный запуск ABI 1 подтверждены ниже.
 - [x] Подготовлен ABI 1: entry(Context*) → int32, отдельный PSP, MSP/IRQ ядра,
   ASM bridge с сохранением core/FPU registers, FPCCR и interrupt masks.
   После возврата сверяются CONTROL/PSP/MSP/PRIMASK и восстанавливается браузер.
@@ -388,6 +387,32 @@ data/bss/heap/stack 96/4040/16384/8192 B (28712 B). Flash агентом не з
   побайтно совпадает с прежним образом; размеры и размещение банков прежние. Размер постоянного резерва можно уменьшать
   лишь после измерения GUI и определения реального API.
 
+- [x] ABI 2: Label/Button, копируемый текст, числовые handles и GUI события.
+  Общие Screen/Title/Small/Button/Focus/Pressed/Row подключаются по ссылке;
+  стили и шрифты создаются ядром один раз. Lacon не изменён.
+- [x] GUI hello: счётчик Up/Down, энкодер только переключает фокус, Select на
+  Exit возвращает 42. Все виджеты/тексты/группа удаляются при нормальном return;
+  callbacks в app RAM нет. ABI 0/1 отвергаются до загрузки.
+- [x] 17 host-тестов, 100 циклов GUI, ASan/UBSan/проверка утечек прошли.
+  ARM firmware/app собраны; ELF/XIP/startup/bridge проверены. Hello ELF/.app
+  5384/876 B, code/data/bss 792/4/12 B, PSP 8 KiB. Kernel RAM прежняя.
+  Кадры service/app_entry/app_next/create 1336/104/24/40 B, не полный стек.
+- [x] Владелец подтвердил работу GUI ABI 2 («проверил — работает»).
+- [x] ABI 3: реальные Object/Group и именованные const Style pointers;
+  enum/handle/factory API удалён. App использует new/delete и callbacks Lacon,
+  GuiScope удаляет дерево до уничтожения заимствованного app state.
+- [x] Общий экспорт архивов ядра, 582 typed absolute symbols, все 12 виджетов
+  включая Lacon extra. Приложение не содержит копии Lacon/allocator.
+  GNU build-id включён в layout CRC; другая сборка отвергается до mapping.
+- [x] Обычная сборка ядра теперь пересобирает hello.app. ARM-аудит импортов,
+  17 host-тестов, 100 GUI циклов, ASan/UBSan и проверка утечек GUI прошли.
+  Hello ELF/.app 37572/1392 B, code/data/bss 1308/4/12 B, PSP 8 KiB.
+- [x] Для будущих DSP-классов согласован тот же механизм экспорта библиотек;
+  большие буферы должны принадлежать app RAM. DSP/IPC/заглушки не добавлены.
+- [x] Владелец подтвердил работу GUI ABI 3 на устройстве
+  («Отлично — работает»). Численные показатели памяти не сообщены.
+- [ ] Измерить heap/MSP/PSP перед изменением резервов.
+
 История диагностических образов: baseline SRAM0 ELF/BIN 95584/53000 B,
 AHB0 hot 95600/53000 B. Flash vectors/text/exidx/init 320/44164/8/4 B,
 ramfunc 8408 B в выбранном банке; SRAM1 data/bss/heap/stack
@@ -402,9 +427,9 @@ AHB0 data/bss/heap/stack 96/4152/16384/8192 B (28824 B), стек
 boot stack использует верх SRAM1 (обозначено окно 1 KiB, текущий ранний
 путь по дизассемблеру занимает 48 B без exception frame). Результат владельца приведён выше; watermark не учитывает отдельный boot stack.
 
-Текущий build/: SD-браузер и ABI-1 launcher с AHB_DATA ON, единственный
-portaos.bin. ELF/BIN 114716/62952 B; Flash vectors/text/exidx/init
-320/54112/8/4 B (+4 B padding); SRAM0 ramfunc 8408 B;
+Текущий build/: SD-браузер и ABI-3 C++ GUI launcher с AHB_DATA ON, единственный
+portaos.bin. ELF/BIN 181684/101984 B; Flash vectors/text/exidx/init
+320/92100/8/4 B, build-id 36 B (+4 B padding); SRAM0 ramfunc 9416 B;
 AHB0 data/bss/heap/stack 96/4168/16384/8192 B (28840 B), промежуток
 heap–stack 3928 B. Heap 16 KiB и stack 8 KiB не уменьшены. SRAM1 после
 startup свободна. SD в этой раскладке и новый Rescan подтверждены
@@ -424,8 +449,9 @@ hello и повторный запуск после Rescan подтвержде�
 
 ## Последующие этапы — не начаты
 
-- [ ] M3 далее: чтение файлов, launcher, SDK/ABI, hello.app, безопасный выход.
+- [ ] M3 далее: измерение памяти прямого C++ ABI 3. Совместная сборка
+  ядра/hello реализована. Чтение/launcher/entry-return реализованы.
 - [ ] M4: M0/IPC, DSP, RF/SGPIO/GPDMA, FFT и аппаратный LCD scrolling.
 
-RTOS, ABI, распределение M4/M0, лицензия нового проекта и desktop backend
+RTOS, дальнейшее развитие ABI, распределение M4/M0, лицензия нового проекта и desktop backend
 остаются открытыми решениями. Не добавлять заготовки или зависимости заранее.

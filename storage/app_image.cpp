@@ -37,8 +37,8 @@ bool overlaps(uint32_t a, uint32_t n, uint32_t b, uint32_t m) noexcept {
 }
 }
 
-uint32_t layout_id(uint32_t hot_end) noexcept {
-    // Format v1 policy, M4-only ABI 1, and all allowed bank boundaries.
+uint32_t layout_id(uint32_t hot_end, const uint8_t *build_id) noexcept {
+    // Format policy, C++ ABI, bank boundaries and exact kernel build.
 
     const uint32_t words[] = { Version, Abi, hot_end, 0x10018000, 0x10080000, 0x1008a000, 0x20008000, 0x2000c000, 0x2000c000, 0x20010000 };
     uint32_t       state = 0xffffffff;
@@ -49,10 +49,14 @@ uint32_t layout_id(uint32_t hot_end) noexcept {
         state = crc(state, bytes, sizeof(bytes));
     }
 
+    const uint8_t zero[20] {};
+
+    state = crc(state, build_id ? build_id : zero, sizeof(zero));
+
     return ~state;
 }
 
-Error validate(Reader read, void *context, uint32_t file_size, uint32_t hot_end, Image &image) noexcept {
+Error validate(Reader read, void *context, uint32_t file_size, uint32_t hot_end, Image &image, const uint8_t *build_id) noexcept {
     image = {};
 
     if (!read || hot_end < 0x10000000 || hot_end >= 0x10018000 || (hot_end & 7))
@@ -69,7 +73,7 @@ Error validate(Reader read, void *context, uint32_t file_size, uint32_t hot_end,
     if (std::memcmp(buffer, "PORTAPP\0", 8) || word(buffer + 8) != Version || word(buffer + 16) != file_size)
         return Error::Format;
 
-    if (word(buffer + 12) != layout_id(hot_end))
+    if (word(buffer + 12) != layout_id(hot_end, build_id))
         return Error::Layout;
 
     Image candidate;

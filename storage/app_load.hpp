@@ -15,6 +15,6 @@ using Map = uint8_t *(*) (void *, uint32_t address, uint32_t size);
 // On failure image is empty; app RAM may contain partial data and must not run.
 // BSS is zeroed only after the second CRC succeeds. File is closed on return.
 
-Error load(Fat &volume, const Fat::Entry &file, uint32_t hot_end, Map map, void *target, Image &image) noexcept;
+Error load(Fat &volume, const Fat::Entry &file, uint32_t hot_end, Map map, void *target, Image &image, const uint8_t *build_id = nullptr) noexcept;
 
 }

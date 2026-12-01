@@ -15,7 +15,7 @@ CPLD проект не программирует.
 
 ## Текущая сборка и запись: M3 AHB data
 
-Единственный образ — **build/portaos.bin**, 62952 B: обычный SD-браузер
+Единственный образ — **build/portaos.bin**, 101984 B: обычный SD-браузер
 с горячим кодом в SRAM0 и данными/heap/стеком в AHB0.
 Выходные имена: portaos.elf, portaos.bin, portaos.map и portaos.ld.
 Внутренний CMake target portaos_sd_xip сохранён; аппаратная логика не менялась.
@@ -52,101 +52,143 @@ hackrf_spiflash -a 0 -l 1048576 -r hackrf-restored-readback.bin &&
     cmp hackrf-before-portaos.bin hackrf-restored-readback.bin
 ```
 
-## Первый запуск hello.app на PSP (ABI 1)
+## Прямой C++ API приложения: hello.app, ABI 3
 
-Загрузка без исполнения ранее подтверждена владельцем: **Loaded; not run**,
-две CRC и readback данных/BSS успешны. Теперь подготовлен нормальный вход и
-возврат. **Владелец сообщил APP returned 42**: hello успешно выполнил проверки
-PSP/MSP, data/BSS, init/fini, локального destructor и FPU, затем вернулся.
-Ядро сверило восстановление CONTROL/PSP/MSP/PRIMASK и показало результат.
-Rescan, повторный запуск и дальнейшая работа входов также подтверждены владельцем.
-Старый load_test
-ABI draft 0 больше не является активным тестом; его генератор и артефакт убраны
-в /tmp/portaos-retired-load-test-716z23_r. Старый файл на SD должен отвергаться
-новой firmware как APP layout mismatch, без загрузки и исполнения.
+Владелец подтвердил GUI предыдущего ABI 2 («проверил — работает»).
+Текущая версия передаёт настоящие объекты Lacon; владелец подтвердил её работу
+на устройстве («Отлично — работает»).
+Прежние проверки entry/return, Rescan и повторных запусков ABI 1 также подтверждены.
 
-Сборка текущего единственного Flash BIN и приложения:
+Одна команда собирает **ядро и соответствующее приложение**:
 
 ```sh
 export PATH=$HOME/toolchain/xpack-arm-none-eabi-gcc-15.2.1-1.1/bin:$PATH
 cmake --build build -j4
-cmake -S tools/host-tests -B build/host -DCMAKE_BUILD_TYPE=Debug
+# Полный набор host-тестов запускается отдельно:
 cmake --build build/host -j4
 ctest --test-dir build/host --output-on-failure
-python3 apps/hello/build.py
 ```
 
-Записать **build/portaos.bin (62952 B)** командами выше; скопировать
-**build/apps/hello.app (404 B)** на SD. ELF/MAP/raw-сегменты hello лежат в
-build/apps/hello/ для анализа, они не предназначены для копирования на карту
-или прошивки. Источники приложения — apps/hello/main.cpp, app.ld.in, build.py.
-Каждое следующее приложение получит свою подпапку apps/.
+Цель apps включена в обычную сборку; она собирает host validator и hello против
+только что полученного kernel ELF. Отдельная пересборка приложения возможна через
+`python3 apps/hello/build.py`. Рабочий каталог один — build/.
+Записать **build/portaos.bin (101984 B)** командами выше; скопировать
+**build/apps/hello.app (1392 B)** на SD. Остальные ELF/MAP/S/O/raw-файлы — для сборки
+и анализа, их не прошивать. Старые ABI 0/1/2 несовместимы.
 
-В браузере выбрать hello.app и нажать Select/Right. Ожидается **APP returned 42**.
-После Rescan проверить папки и запустить hello ещё раз: результат должен быть
-тем же (данные и BSS перезагружаются). Это первый тест исполнения, не GUI-пример;
-hello не вызывает ядро для рисования, сообщение результата выводит сам браузер.
+После Select/Right на hello.app ожидается **Hello Lacon**, Slider и Exit.
+Энкодер меняет фокус; Up/Down на Slider меняют значение 0..9 и подпись через
+обычный обработчик Lacon ValueChanged. Select на Exit возвращает **APP returned 42**.
+После Rescan проверить папки и повторить запуск несколько раз.
 
-| Результат hello | Что не прошло |
-|---|---|
-| -1 | ABI или размер Context |
-| -2 | CONTROL, PSP/выравнивание/границы стека или MSP вне резерва ядра |
-| -3 | начальные data/BSS |
-| -4 | операция FPU |
-| -5 | constructor, локальный destructor или fini callback |
-| 42 | все проверки hello прошли |
+`Context` содержит abi=3, size=20, stack_begin/stack_end и указатель на `Gui`.
+В `Gui` находятся `lacon::Object *root`, `lacon::Group *group`, `const Styles *styles`
+и функции pump/close с cookie. Например:
 
-APP invalid context означает попытку входа не из privileged Thread/MSP или
-активный lazy FP frame. APP context mismatch — несовпадение CONTROL/PSP/MSP/
-PRIMASK до и после вызова. Ошибки формата, карты, CRC, чтения и readback по-прежнему
-отображаются до entry. Normal return восстанавливает браузер с фокусом на Rescan.
-Старый ввод удаляется перед входом и после возврата; удержания требуют отпускания.
+```cpp
+auto *slider = new (std::nothrow) lacon::Slider(context->gui->root);
+if (!slider)
+    return -6;
+slider->add_style(*context->gui->styles->focus,
+                  {lacon::Part::Main, lacon::State::Focused});
+```
 
-Минимальный ABI определён в system/app_abi.hpp: M4 Thumb, AAPCS hard-float,
-`int32_t entry(const Context*)`. Context — четыре uint32: abi=1, size=16,
-stack_begin, stack_end. Он принадлежит ядру и действителен только на время
-вызова. Нет сервисов ядра, общего heap, объектов Lacon или callback-регистраций.
-App startup сам запускает init/fini и cleanup. Hello использует .init_array,
-локальный C++ destructor и .fini_array callback; полный libc/atexit runtime
-пока не предоставляется. Исключения через границу запрещены. Hello не требует
-exceptions/RTTI/allocator, поэтому собран freestanding без них и без libc.
+Нет enum видов виджетов, handles или фабрики на каждый класс. Доступны все
+собранные методы Lacon и 12 типов виджетов: Label, Button, Slider, Switch,
+Spinbox, Table, Textarea, Keyboard, Dropdown, Image, Spectrum, Waterfall;
+также core, layout, drawing и timer-классы. Spectrum/Waterfall — существующие
+GUI-классы Lacon extra, DSP/FFT не добавлены. PNG/FreeType отключены, как и раньше.
+Стили доступны именованными `const lacon::Style*`: screen, title, small, button,
+focus, pressed, row. Это существующие статические объекты ядра, а не копии.
+Шрифты 16/12 px принадлежат ядру; экран наследует screen.
 
-ASM bridge platform/lpc4320/app_call.S сохраняет r4-r11/LR, CONTROL, PSP,
-PRIMASK/BASEPRI/FAULTMASK, s16-s31, FPSCR и FPCCR. Кадр ядра на MSP — 144 B,
-выровнен на 8. На время приложения включены ASPEN/LSPEN, приложение выполняется
-privileged Thread на PSP; обычные IRQ продолжают использовать MSP обработчика,
-exception frame сохраняется на PSP. После нормального возврата bridge переключает
-SP обратно, восстанавливает FPU policy/контекст и маски. Последняя запись CONTROL
-идёт после всех FP-инструкций, чтобы восстановить исходный FPCA. Результат — r0.
-Перед вызовом выполняются DSB/ISB после записи кода в RAM.
+Приложение использует обычные события Lacon, включая собственные callbacks.
+`pump` обрабатывает один аппаратный вход, синхронно вызывает обработчики,
+перерисовывает и при пустой очереди ждёт IRQ; false означает ошибку. Таймеры
+не запускаются автоматически: приложение само управляет TimerScheduler.
+Вызывать pump/close можно только из основного потока приложения, вне dispatch.
 
-Это не MPU-изоляция и не аварийное восстановление: приложение обязано соблюдать
-AAPCS, не менять CONTROL/MSP/VTOR, clock/IRQ/FPU configuration и не оставлять
-ссылки в app RAM. HardFault, порча ядра и зависание приложения не превращаются
-в безопасный return. App stack минимум 2048 B, у hello 4096 B; это политика
-первого ABI, не доказательство достаточности для будущих GUI/DSP-приложений.
+Виджеты создаются через общий kernel new/delete и должны принадлежать дереву
+`gui.root`; root/group/styles заимствованы и удалять их нельзя. Общий kernel heap
+остаётся 16 KiB, собственного malloc приложения пока нет. Все независимые
+ресурсы приложение освобождает само. Для GUI используется `app::GuiScope`,
+объявленный **после** объектов состояния/стилей/данных, заимствованных виджетами:
+его destructor закрывает дерево, пока эти объекты ещё живы. До возврата нельзя
+оставлять timers/callbacks/указатели на app RAM в ядре. close удаляет дочерние
+виджеты, закрывает popup Dropdown и отсоединяет input/group без PressLost.
+Он идемпотентен; ядро повторяет cleanup при возврате. Самостоятельные подклассы
+и destruction observers должны соблюдать тот же порядок времени жизни.
 
-Hello ELF/.app: **5368/404 B**. Секции: SRAM0 code 320 B (с таблицами init/fini),
-SRAM1 data 4 B + bss 12 B, PSP 10089000..1008a000 (4096 B). У приложения нет
-heap. __ramfunc_end по-прежнему 100020d8. Linker ASSERT контролируют переполнение
-кода/данных и отделение стека. Перелинковка выполняется по текущему firmware ELF;
-pack/validator проверяют итоговый файл. Идентификатор layout включает **ABI 1**.
+### Экспорт и совместимость сборки
 
-16 host-тестов проходят, включая отказ для ABI 0 и слишком малого стека.
-ARM-сборка, ELF/startup/XIP и 3 DFU + 3 XIP теста прошли. tools/check_app_call.py
-проверяет машинный код bridge: порядок смены SP/масок, save/restore, баланс
-144 B. Это структурная проверка, не эмуляция Cortex-M4/FPU и не аппаратный тест.
-Дизассемблер hello подтверждает Thumb entry, VFP multiply и вызовы init/fini.
+`tools/kernel_exports.py` получает символы из liblacon.a/liblacon_extra.a и
+выбранного runtime, сохраняет их от linker GC и формирует kernel-symbols.S/.o
+из **готового ELF**. Импорты — типизированные абсолютные ELF-символы: сохранены
+Thumb bits функций, адреса vtable/данных; объект импорта не содержит кода/данных.
+Приложение не линкует вторую копию Lacon или allocator. ARM linker создаёт
+необходимые дальние переходы. Сейчас экспортируются 582 символа.
 
-Новые файлы шага: system/app_abi.hpp, platform/lpc4320/app_call.S,
-apps/hello/main.cpp, app.ld.in, build.py, tools/check_app_call.py.
-Изменены system/sd_browser.cpp, storage/app_image.cpp, tools/app_pack.py,
-tools/test_app.py, CMakeLists.txt и документы. Lacon не менялся.
-Локальные references для архитектурных решений:
-[ChibiOS ARMCMx context](../portapack-mayhem.strijar/firmware/chibios/os/ports/GCC/ARMCMx/chcore_v7m.c),
-[PSP/FPU startup](../portapack-mayhem.strijar/firmware/chibios/os/ports/GCC/ARMCMx/crt0.c),
-[FPCCR definitions](../portapack-mayhem.strijar/firmware/chibios/os/ports/common/ARMCMx/nvic.h).
-Код bridge самостоятельный, ChibiOS scheduler/RTOS не импортирован.
+Kernel ELF содержит GNU SHA1 build-id (20 B) в Flash. layout CRC приложения
+включает весь build-id, ABI и границы банков. Loader проверяет его до mapping
+и записи сегментов. Изменение ядра требует пересборки приложения, даже если
+hot_end остался прежним. Это проверка совместимости доверенных сборок, не подпись
+и не защита от злонамеренного приложения. Toolchain, заголовки и параметры C++
+общие: GCC 15.2.1, C++17, M4 hard-float, без exceptions/RTTI (как требует Lacon).
+
+Будущие DSP-классы планируются через **тот же экспорт библиотечных символов**:
+когда появится реальная DSP-библиотека ядра, её архив добавляется к экспортируемым,
+а приложение вызывает классы по общим заголовкам. Заглушек DSP и отдельного ABI
+для них сейчас нет. Владение и размер буферов будут заданы реальным API;
+крупные DSP-буферы должны размещаться в RAM приложения, а не занимать GUI heap
+16 KiB. Объекты с предоставляемым извне storage смогут использовать память
+приложения/placement new, без отдельной копии реализации.
+
+### Проверки и память
+
+17 host-тестов проходят. GUI-тест выполняет 100 циклов, создаёт все 12 типов,
+проверяет указатели на стили, Slider callbacks, фокус, popup и удаление при
+удерживаемом Select. ASan/UBSan и проверка утечек GUI прошли; загрузчик проверен
+ASan/UBSan. ARM-аудит сопоставляет все 582 импорта с kernel ELF, проверяет Thumb
+bits, отсутствие скопированных секций, все constructors и отказ для другого
+build-id. FAT-тест подтверждает отказ до mapping, не затрагивая RAM.
+ELF/startup/XIP/ASM bridge и 3 DFU + 3 XIP теста проходят. Это программные
+проверки, не эмуляция Cortex-M4. Аппаратное подтверждение ABI 3 получено
+от владельца отдельно, после этих проверок.
+
+Firmware ELF/BIN **181684/101984 B**. Flash vectors/text/build-id/exidx/init:
+320/92100/36/8/4 B (+4 B padding). SRAM0 ramfunc **9416 B**, hot_end=100024c8.
+AHB0 data/bss/heap/stack **96/4168/16384/8192 B** (28840 B), запас между
+резервами heap/stack 3928 B. Остальная SRAM0 88888 B, SRAM1 40960 B,
+AHB1 и ETB по 16384 B доступны приложениям — всего 162616 B для code/data/stack.
+Полный набор экспортов добавил 37944 B Flash и 1008 B горячего кода в SRAM0
+по сравнению с ABI 2; kernel heap/bss/stack не выросли.
+Hello ELF/.app **37572/1392 B** (ELF содержит таблицу импортных символов);
+code/data/bss **1308/4/12 B**, PSP 10088000..1008a000 (8 KiB).
+Кадры ARM: service 1208 B на MSP, app_entry 112 B и app_pump 16 B на PSP.
+Это собственные кадры, не полная глубина стека; запас на устройстве ещё не измерен.
+
+Bridge platform/lpc4320/app_call.S не менялся: MSP frame 144 B, сохранение
+core/FPU state и interrupt masks, запуск privileged на PSP, IRQ на MSP,
+контроль CONTROL/PSP/MSP/PRIMASK после возврата. App не меняет CONTROL/MSP/VTOR,
+clock/IRQ/FPU configuration. HardFault/порча памяти не превращаются в return.
+Старый ввод удаляется перед входом и после возврата, фокус браузера — Rescan.
+
+Коды hello: -1 ABI/context, -2 PSP/MSP, -3 data/BSS, -4 FPU, -5 init/fini,
+-6 GUI allocation/setup/pump; 42 — проверки пройдены и выбран Exit.
+
+Изменённые файлы шага: system/app_abi.hpp, app_gui.hpp/.cpp, sd_browser.cpp;
+apps/hello/main.cpp, build.py; CMakeLists.txt, platform/lpc4320/xip.ld;
+storage/app_image.hpp/.cpp, app_load.hpp/.cpp; tools/kernel_exports.py,
+check_app_exports.py, app_pack.py, check_app.cpp, test_app.py, test_app_gui.cpp,
+test_app_load.cpp, host-tests/CMakeLists.txt; README.md, TODO.md, BRINGUP.md.
+Lacon submodule и аппаратные адаптеры не менялись. Локальные references:
+[Mayhem loader](../portapack-mayhem.strijar/firmware/application/ui_external_items_menu_loader.cpp),
+[Lacon ownership](lacon/src/core/object.cpp), [Dropdown popup](lacon/src/widgets/dropdown.cpp),
+[клавиатура](lacon/src/input/keyboard_input.cpp),
+[палитра brass](../brass_gui/rootfs/usr/share/brass/python/style.py).
+Лицензионные notices Lacon/extra сохранены в submodule, включая extra/COPYING.LGPL-2.1.
+Следующий минимальный шаг — измерение фактического запаса heap/MSP/PSP
+на подтверждённом GUI ABI 3.
 
 ## Текущий SD-браузер: данные в AHB0
 
@@ -158,14 +200,14 @@ tools/test_app.py, CMakeLists.txt и документы. Lacon не менялс
 отдельные сценарии не перечислены. 13 host-тестов проходят, включая 128 циклов
 закрытия/открытия и удаление при удерживаемом Select.
 
-ELF/BIN **114716/62952 B**. Flash vectors/text/exidx/init 320/54112/8/4 B,
-плюс 4 B padding; SRAM0 ramfunc 8408 B. AHB0 data/bss/heap/stack
+ELF/BIN **181684/101984 B**. Flash vectors/text/exidx/init 320/92100/8/4 B, build-id 36 B,
+плюс 4 B padding; SRAM0 ramfunc 9416 B. AHB0 data/bss/heap/stack
 96/4168/16384/8192 B, всего 28840 B. Между heap и stack 3928 B;
 это промежуток между резервами, а не свободное место внутри heap 16 KiB.
 SRAM1 используется лишь на раннем старте. Состояние браузера перенесено
 из bss в heap и возвращается аллокатору вместе с виджетами при закрытии.
 Резерв heap не освобождается целиком: общие стили и другие объекты остаются
-живыми. Загрузки приложения пока нет. Lacon не менялся; используется его
+живыми. Загрузка и запуск добавлены далее, см. актуальный раздел GUI выше. Lacon не менялся; используется его
 [Object destructor](lacon/src/core/object.cpp) и удаление из группы/клавиатуры.
 
 ## Выбор раскладки памяти и startup
@@ -244,7 +286,7 @@ Reference: [Mayhem FatFs f_open/f_read/get_fat](../portapack-mayhem.strijar/firm
 
 Реализованы storage/app_image.cpp/.hpp, tools/app_pack.py и host check_app.
 Это проверка файла без записи по адресам сегментов и без запуска кода.
-Текущий ABI — 1 (entry/return, описание выше); формат не объявлен стабильным SDK.
+Текущий ABI — 3 (прямой C++ API, описание выше); формат не объявлен стабильным SDK.
 Все числа little-endian uint32, структуры читаются побайтно без cast/packing.
 
 | Offset | Поле заголовка (40 B) |
@@ -270,14 +312,15 @@ Entry должен быть Thumb-адресом с минимум двумя ф
 
 CRC32 — IEEE reflected polynomial edb88320, init/final XOR ffffffff
 (совместимо с Python zlib.crc32). layout_id — такая же CRC от десяти LE32:
-version=1, ABI=1, hot_end, 10018000, 10080000, 1008a000,
-20008000, 2000c000, 2000c000, 20010000. Это проверка совпадения карты,
+version=1, ABI=3, hot_end, 10018000, 10080000, 1008a000,
+20008000, 2000c000, 2000c000, 20010000, затем 20 байт GNU build-id ядра.
+Это проверка совпадения карты и сборки,
 не криптографический идентификатор и не разрешение на будущий ABI.
 При несовместимом изменении API ABI должен измениться вместе с упаковщиком/валидатором.
 
 hot_end берётся упаковщиком из __ramfunc_end доверенного firmware ELF;
 проверяются также __data_start=20000000 и __stack_top=20008000.
-На устройстве будущее подключение обязано брать hot_end из linker symbol ядра,
+На устройстве hot_end и build-id берутся из linker symbols ядра,
 не из файла или SD manifest. Никаких адресов ядра файл разрешить себе не может.
 
 validate использует точный последовательный Reader и буфер 128 B. Проверяет

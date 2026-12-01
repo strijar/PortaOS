@@ -83,7 +83,7 @@ int main(int argc, char **argv) {
     assert(original.size() > 512 && original.size() < 4096);
 
     for (bool fat32 : { false, true }) {
-        for (unsigned mode = 0; mode < 7; ++mode) {
+        for (unsigned mode = 0; mode < 8; ++mode) {
             Fixture f;
 
             f.file = original;
@@ -124,9 +124,10 @@ int main(int argc, char **argv) {
             entry.size = f.file.size();
             assert(volume.mount());
 
-            const auto result = portaos::app::load(volume, entry, 0x100020d8, map, &f, image);
+            const uint8_t different_build[20] { 1 };
+            const auto    result = portaos::app::load(volume, entry, 0x100020d8, map, &f, image, mode == 7 ? different_build : nullptr);
             using Error = portaos::app::Error;
-            const Error expected[] = { Error::None, Error::Changed, Error::Checksum, Error::Io, Error::Io, Error::Range, Error::Checksum };
+            const Error expected[] = { Error::None, Error::Changed, Error::Checksum, Error::Io, Error::Io, Error::Range, Error::Checksum, Error::Layout };
 
             assert(result == expected[mode]);
             if (!mode) {
@@ -146,7 +147,7 @@ int main(int argc, char **argv) {
             if (mode == 1 || mode >= 4)
                 for (auto &bank : f.memory)
                     assert(std::all_of(bank.begin(), bank.end(), [](uint8_t v) { return v == 0xa5; }));
-            if (mode == 6)
+            if (mode >= 6)
                 assert(!f.maps);
             for (auto &bank : f.memory)
                 assert(bank.front() == 0xa5 && bank.back() == 0xa5);

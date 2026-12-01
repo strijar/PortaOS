@@ -9,11 +9,13 @@
 #include "storage/fat.hpp"
 #include "storage/app_load.hpp"
 #include "app_abi.hpp"
+#include "app_gui.hpp"
 #include "fonts/fonts.hpp"
 #include "display/display.hpp"
 #include <memory>
 
-extern "C" char __ramfunc_end[];
+extern "C" char          __ramfunc_end[];
+extern "C" const uint8_t __kernel_build_id[];
 
 namespace {
 
@@ -50,7 +52,27 @@ Browser open_browser(lacon::Object &root, lacon::Group &group, bool rescan_focus
     return browser;
 }
 
-const char *load_app(const portaos::Fat::Entry &file, char (&message)[32]) {
+#if PORTAOS_XIP_AHB_DATA
+
+bool app_pump(void *cookie) {
+    auto                    &gui = *static_cast<portaos::AppGui *>(cookie);
+    portaos::controls::Event input;
+
+    if (portaos::controls::overflow())
+        return false;
+
+    if (portaos::controls::poll(input)) {
+        if (!gui.feed(input))
+            return false;
+    } else
+        asm volatile("wfi");
+
+    return gui.refresh();
+}
+
+#endif
+
+const char *load_app(const portaos::Fat::Entry &file, char (&message)[32], lacon::Object &root, lacon::Display &display) {
 #if PORTAOS_XIP_AHB_DATA
     portaos::Fat        volume(read_sector, nullptr, portaos::sd::status().sectors);
     portaos::app::Image image;
@@ -63,14 +85,18 @@ const char *load_app(const portaos::Fat::Entry &file, char (&message)[32]) {
         return reinterpret_cast<uint8_t *>(address);
     };
 
-    const auto result = portaos::app::load(volume, file, reinterpret_cast<uintptr_t>(__ramfunc_end), map, nullptr, image);
+    const auto result = portaos::app::load(volume, file, reinterpret_cast<uintptr_t>(__ramfunc_end), map, nullptr, image, __kernel_build_id);
 
-    // ABI 1 permits execution only after both CRC passes and RAM readback.
+    // ABI 3 permits execution only after both CRC passes and RAM readback.
 
     switch (result) {
         case portaos::app::Error::None: {
-            const portaos::app::Context context { portaos::app::Abi, sizeof(portaos::app::Context), image.stack_begin, image.stack_end };
+            portaos::AppGui             gui(root, display, app_pump);
+            const portaos::app::Context context { portaos::app::Abi, sizeof(portaos::app::Context), image.stack_begin, image.stack_end, &gui.api() };
             uint32_t                    control, ipsr, psp, msp, mask;
+
+            if (!gui.valid())
+                return "APP GUI allocation";
 
             asm volatile("mrs %0, control\n mrs %1, ipsr\n mrs %2, psp\n mrs %3, msp\n mrs %4, primask"
                          : "=r"(control), "=r"(ipsr), "=r"(psp), "=r"(msp), "=r"(mask));
@@ -122,12 +148,14 @@ const char *load_app(const portaos::Fat::Entry &file, char (&message)[32]) {
 #else
     (void) file;
     (void) message;
+    (void) root;
+    (void) display;
     return "APP needs AHB data";
 
 #endif
 }
 
-void service(Browser &browser, lacon::Object &root, lacon::Group &group, portaos::ControlsKeyboard &keyboard) {
+void service(Browser &browser, lacon::Object &root, lacon::Group &group, portaos::ControlsKeyboard &keyboard, lacon::Display &display) {
     portaos::Fat::Entry file;
 
     if (browser->take_app(file)) {
@@ -137,7 +165,7 @@ void service(Browser &browser, lacon::Object &root, lacon::Group &group, portaos
         browser.reset();
 
         char        message[32];
-        const char *result = load_app(file, message);
+        const char *result = load_app(file, message, root, display);
 
         keyboard.reset();
         portaos::controls::discard();
@@ -183,13 +211,13 @@ void service(Browser &browser, lacon::Object &root, lacon::Group &group, portaos
 
         while (portaos::controls::poll(event)) {
             check(keyboard.feed(event));
-            service(browser, root, group, keyboard);
+            service(browser, root, group, keyboard, display);
         }
 
         if (portaos::controls::overflow())
             portaos::stop(0xe006);
 
-        service(browser, root, group, keyboard);
+        service(browser, root, group, keyboard, display);
 
         check(display.refresh());
         asm volatile("wfi");

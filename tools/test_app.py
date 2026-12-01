@@ -23,10 +23,10 @@ class AppTest(unittest.TestCase):
                                       dict(address=0x2000c000, memory_size=16384)])
             good = pack(manifest, root, HOT)
 
-            def check(data, expected, hot=HOT):
+            def check(data, expected, hot=HOT, build_id=bytes(20)):
                 path = root / 'test.app'
                 path.write_bytes(data)
-                result = subprocess.run([VALIDATOR, str(path), hex(hot)], check=False)
+                result = subprocess.run([VALIDATOR, str(path), hex(hot), build_id.hex()], check=False)
                 self.assertEqual(result.returncode, expected)
 
             def changed(offset, value):
@@ -37,12 +37,18 @@ class AppTest(unittest.TestCase):
                 return data
 
             check(good, 0)
-            old = bytearray(good)
-            struct.pack_into('<I', old, 12, zlib.crc32(struct.pack('<10I', 1, 0, HOT, 0x10018000,
-                             0x10080000, 0x1008a000, 0x20008000, 0x2000c000, 0x2000c000, 0x20010000)))
-            struct.pack_into('<I', old, 36, 0)
-            struct.pack_into('<I', old, 36, zlib.crc32(old))
-            check(old, 3)
+            for abi in (0, 1, 2):
+                old = bytearray(good)
+                struct.pack_into('<I', old, 12, zlib.crc32(struct.pack('<10I', 1, abi, HOT, 0x10018000,
+                                 0x10080000, 0x1008a000, 0x20008000, 0x2000c000, 0x2000c000, 0x20010000)))
+                struct.pack_into('<I', old, 36, 0)
+                struct.pack_into('<I', old, 36, zlib.crc32(old))
+                check(old, 3)
+            bound_id = bytes(range(20))
+            bound = pack(manifest, root, HOT, bound_id)
+            check(bound, 0, build_id=bound_id)
+            check(bound, 3)
+            check(bound, 3, build_id=bytes(reversed(range(20))))
             check(good, 3, HOT + 8)  # incompatible layout
             for offset, value, error in [
                 (0, 0, 2), (8, 2, 2), (16, 0xffffffff, 2),

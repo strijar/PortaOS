@@ -29,9 +29,10 @@ enum class Error { None,
 
 using Reader = bool (*)(void *, uint8_t *, size_t);
 
-// hot_end comes from the trusted firmware ELF, never from the app file.
+// hot_end/build_id come from the trusted kernel, never from the app file.
+// Null build_id means twenty zero bytes, for host fixtures only.
 
-uint32_t layout_id(uint32_t hot_end) noexcept;
-Error    validate(Reader read, void *context, uint32_t file_size, uint32_t hot_end, Image &image) noexcept;
+uint32_t layout_id(uint32_t hot_end, const uint8_t *build_id = nullptr) noexcept;
+Error    validate(Reader read, void *context, uint32_t file_size, uint32_t hot_end, Image &image, const uint8_t *build_id = nullptr) noexcept;
 
 }
