@@ -1,39 +1,112 @@
 # PortaOS — сборка и проверка H4M
 
 Актуально на 1 декабря 2026. Lacon закреплён gitlink на **2aea2b8**;
-незакоммиченных изменений библиотеки нет. M0/M1 завершены, текущий этап — M2.
+незакоммиченных изменений библиотеки нет. M0/M1/M2 RAM завершены, текущий этап — M2/XIP.
 Владелец подтвердил изображение двух статичных тестов M1, работу входов и
 аппаратные результаты оптимизаций ниже. Последующие пересборки статичных
 образов проверены программно; отдельного нового аппаратного прогона для них нет.
 
 Цель: H4M на раннем HackRF One pre-r6 (PCB 13 February 2014), LPC4320.
 Существующая исправная конфигурация CPLD — предусловие. M0 core не запускается,
-RF TX не включается, VAA выключено. SPI Flash/CPLD не программируются.
+RF TX не включается, VAA выключено. SPI Flash автоматически не программируется; XIP записывает владелец.
+CPLD проект не программирует.
 Образы не предназначены для HackRF r9 или PRALINE. Тип TN/IPS и точная ревизия
 панели/CPLD отдельно не подтверждены.
+
+## Текущая сборка и запись: только M2/XIP
+
+Единственный рабочий каталог — `build/`, образ для записи —
+**`build/portaos_input_xip.bin`**. XIP, FAST_SPIFI и RAM_HOT_CODE включены
+по умолчанию. После проверки памяти MEMORY_DIAGNOSTICS возвращён в OFF,
+CACHE_DIAGNOSTICS также выключен.
+Новые каталоги для вариантов не создаём. Старые build-каталоги, включая
+readback-файлы владельца, перенесены в `/tmp/portaos-build-archive-xl2anh3g`.
+Исторические названия ниже обозначают прошлые измерения, не текущие пути.
+
+```sh
+export PATH=$HOME/toolchain/xpack-arm-none-eabi-gcc-15.2.1-1.1/bin:$PATH
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake -DPORTAOS_MEMORY_DIAGNOSTICS=OFF -DPORTAOS_XIP_CACHE_DIAGNOSTICS=OFF
+cmake --build build -j4
+```
+
+Владелец подтвердил timing-вариант: S15/O16/F11 и D5/L3/P13 ms,
+то есть измеренный refresh 42 ms. Press/release не уточнён. На диагностическом
+XIP-образе владелец сообщил **Heap 4876 B, Stack 3580 B**. Heap совпадает с
+RAM, Stack на 64 B больше ранее сообщённых RAM 3516 B; одинаковый сценарий
+нагрузки отдельно не подтверждён. До резервов остаётся 11508 B heap и
+4612 B stack. Резервы 16 KiB/8 KiB не уменьшены; watermark — оценка,
+не гарантия от переполнения. Основная проверка XIP пройдена в этом объёме.
+
+В build/ возвращён обычный экран времени. Его BIN побитно совпадает с
+проверенным timing-образом, векторы повторно проверены при сборке.
+ELF/BIN **113844/68168 B**. Flash vectors/text/exidx: 320/59376/8 B;
+SRAM0 ramfunc: 8368 B; SRAM1 data/bss/heap/stack: 96/4040/16384/8192 B,
+всего с резервами 28712 B. Загрузочные копии ramfunc/data также во Flash.
+Диагностическая сборка имела ELF/BIN 114204/68264 B, bss 4048 B,
+SRAM1 28720 B; её аппаратные показания приведены выше.
+Reference: [ChibiOS stack fill](../portapack-mayhem.strijar/firmware/chibios/os/kernel/include/chdebug.h),
+[HackRF memory map](../portapack-mayhem.strijar/hackrf/firmware/common/LPC4320_M4_memory.ld),
+[PortaOS runtime](platform/lpc4320/runtime.cpp),
+[startup](platform/lpc4320/startup.S). Алгоритм диагностики не изменён;
+его ограничения описаны в разделе «Диагностика памяти M2» ниже.
+
+Для повторного измерения памяти, если понадобится, в том же каталоге:
+
+```sh
+cmake -S . -B build -DPORTAOS_MEMORY_DIAGNOSTICS=ON
+cmake --build build -j4
+```
+
+Когда потребуется записать следующий образ: войти в ROM DFU и загрузить
+проверенный HackRF USB firmware в RAM. После этого до записи не делать reset.
+Запись стирает Flash целиком: сохранить исходный backup перед первой записью.
+PortaOS не реализует HackRF USB API; агент Flash не записывает.
+
+```sh
+dfu-util --device 1fc9:000c --alt 0 --download /path/to/known-good-hackrf-one.dfu
+# Один раз сохранить исходную Flash, если backup ещё не сделан:
+test -e hackrf-before-portaos.bin || hackrf_spiflash -a 0 -l 1048576 -r hackrf-before-portaos.bin
+# После сохранения backup:
+hackrf_spiflash -w build/portaos_input_xip.bin
+# Читаем целыми страницами, сравниваем ровно размер текущего BIN:
+portaos_image_bytes=$(wc -c < build/portaos_input_xip.bin)
+portaos_read_bytes=$(( (portaos_image_bytes + 255) / 256 * 256 ))
+hackrf_spiflash -a 0 -l "$portaos_read_bytes" -r portaos-readback.bin &&
+    cmp -n "$portaos_image_bytes" build/portaos_input_xip.bin portaos-readback.bin
+```
+
+После успешного сравнения — обычный reset. Для восстановления через тот же
+RAM USB firmware записать сохранённый backup:
+
+```sh
+hackrf_spiflash -w hackrf-before-portaos.bin
+hackrf_spiflash -a 0 -l 1048576 -r hackrf-restored-readback.bin &&
+    cmp hackrf-before-portaos.bin hackrf-restored-readback.bin
+```
+
+Программные проверки используют `build/host` внутри единственного build:
+
+```sh
+cmake -S tools/host-tests -B build/host -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/host -j4
+ctest --test-dir build/host --output-on-failure
+python3 tools/test_dfu.py
+python3 tools/test_xip.py
+```
+
+## История проверок и аппаратные reference
+
+Ниже сохранены результаты предыдущих вариантов. Прежние командные блоки
+удалены: актуальные команды и путь образа приведены выше.
 
 ## Сборка и проверки
 
 GNU Arm Embedded должен быть в PATH. Текущая toolchain — xPack GCC 15.2.1; ранее проверены GCC 9.3.1/13.2.1, CMake 3.28,
 Python 3.11 (DFU packer также проверен с Python 3.6), C++17.
 
-```sh
-git submodule update --init --recursive
-cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake -DPORTAOS_INPUT_MHZ=96 -DPORTAOS_FAST_RENDER=ON
-cmake --build build -j4
-python3 tools/test_dfu.py
-dfu-suffix --check build/portaos_lcd_test.dfu
-dfu-suffix --check build/portaos_ram.dfu
-dfu-suffix --check build/portaos_input_test.dfu
-arm-none-eabi-size -A build/portaos_input_test.elf
 
-cmake -S tools/host-tests -B build-host-controls -DCMAKE_BUILD_TYPE=Debug
-cmake --build build-host-controls -j4
-ctest --test-dir build-host-controls --output-on-failure
-```
-
-CMake создаёт ELF/BIN/MAP/DFU для portaos_lcd_test, portaos_ram и
-portaos_input_test. Первые два работают на IRC 12 MHz; input по умолчанию 96 MHz.
+Ранее RAM-сборки создавали ELF/BIN/MAP/DFU для portaos_lcd_test, portaos_ram и
+portaos_input_test; текущая сборка создаёт только XIP ELF/BIN/MAP. Первые два работают на IRC 12 MHz; input по умолчанию 96 MHz.
 PORTAOS_INPUT_MHZ допускает 12/96. PORTAOS_LCD_IPS=ON выбирает IPS inversion,
 VCOM/gamma Mayhem вместо TN; это не автодетект. Размеры ниже — TN, 96 MHz input.
 
@@ -56,22 +129,12 @@ Memory проверяет границы `_sbrk`, отказы, shrink и мон
 
 Host-профиль (не аппаратное время):
 
-```sh
-cmake -S tools/host-tests -B build-bench-fast -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE=-Os -DPORTAOS_FAST_RENDER=ON
-cmake --build build-bench-fast --target profile_refresh -j4
-build-bench-fast/profile_refresh 2000
-```
 
 ## Аппаратная загрузка
 
 Владелец входит штатной кнопкой DFU и reset в ROM DFU; `dfu-util -l` должен
 показать 1fc9:000c, alt 0. Выбрать один образ:
 
-```sh
-dfu-util --device 1fc9:000c --alt 0 --download build/portaos_lcd_test.dfu
-dfu-util --device 1fc9:000c --alt 0 --download build/portaos_ram.dfu
-dfu-util --device 1fc9:000c --alt 0 --download build/portaos_input_test.dfu
-```
 
 Между загрузками заново войти в ROM DFU. LCD test показывает красную, зелёную,
 синюю и белую полосы; GUI — PortaOS / System started. Input — Key, Turn,
@@ -82,7 +145,9 @@ DFU возвращает загрузку SPI Flash. Эти команды не 
 ## Диагностика времени
 
 Верхняя строка **S/O/F**, нижняя **D/L/P**. S/O/F и D/L — целые ms,
-**P — целые us**. Начальная подпись D/L ms P us.
+**P в RAM — целые us**, начальная подпись D/L ms P us.
+В XIP **P — целые ms**, начальная подпись D/L/P ms: это сокращает большие
+значения, которые в первом XIP-образе переносились за пределы строки.
 
 | Поле | Что измеряется |
 |---|---|
@@ -107,17 +172,9 @@ Linker wrappers находятся в PortaOS, аппаратных hooks в Lac
 
 Опция `PORTAOS_MEMORY_DIAGNOSTICS=ON` действует только на input target;
 по умолчанию OFF. Текущая сборка использует xPack GCC 15.2.1.
-Новые каталоги исключают использование закэшированного GCC 9.3.1:
+Используется один build/ с уже выбранным GCC 15.2.1; режим переключается
+через CMake в нём же.
 
-```sh
-export PATH=$HOME/toolchain/xpack-arm-none-eabi-gcc-15.2.1-1.1/bin:$PATH
-cmake -S . -B build-gcc15-on -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake -DPORTAOS_INPUT_MHZ=96 -DPORTAOS_FAST_RENDER=ON -DPORTAOS_MEMORY_DIAGNOSTICS=ON
-cmake --build build-gcc15-on -j4
-dfu-suffix --check build-gcc15-on/portaos_input_test.dfu
-arm-none-eabi-size -A build-gcc15-on/portaos_input_test.elf
-# Владелец вручную, после входа в ROM DFU:
-dfu-util --device 1fc9:000c --alt 0 --download build-gcc15-on/portaos_input_test.dfu
-```
 
 Вместо S/O/F и D/L/P показаны `Heap … B` и `Stack … B`.
 Heap — максимальный размер области, выданной `_sbrk` с запуска, включая
@@ -153,10 +210,6 @@ Next/Previous добавлено после этих аппаратных про
 
 Для обычного режима с тем же компилятором:
 
-```sh
-cmake -S . -B build-gcc15-off -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake -DPORTAOS_INPUT_MHZ=96 -DPORTAOS_FAST_RENDER=ON -DPORTAOS_MEMORY_DIAGNOSTICS=OFF
-cmake --build build-gcc15-off -j4
-```
 
 Сборки GCC 15.2.1, TN, input 96 MHz, fast render ON:
 
@@ -338,7 +391,7 @@ Down/Up/Click — счётчики Select; числа ограничены пя�
 
 Reference: [irq_controls.cpp](../portapack-mayhem.strijar/firmware/application/irq_controls.cpp),
 [encoder.cpp](../portapack-mayhem.strijar/firmware/application/hw/encoder.cpp),
-[SysTick](../hackrf/firmware/libopencm3/include/libopencm3/cm3/systick.h).
+[SysTick](../portapack-mayhem.strijar/hackrf/firmware/libopencm3/include/libopencm3/cm3/systick.h).
 
 ## Ошибки и ограничения
 
@@ -358,6 +411,7 @@ LCD init проверяет status; ноль/все единицы — отка�
 | `0x100` | Передачи GUI завершены |
 | `0x101` | Передачи цветовых полос завершены |
 | `0x102` | Начинается цикл теста входов; аппаратный успех этим не подтверждается |
+| `0x103` | Экран cache probe передан на LCD, хэши двух окон совпали |
 | `0xe001` | M0APP неожиданно не в reset |
 | `0xe002` | Нулевой/полностью единичный LCD status |
 | `0xe003` | PLL1 не захватил частоту за ограниченное число попыток |
@@ -366,6 +420,9 @@ LCD init проверяет status; ноль/все единицы — отка�
 | `0xe006` | Переполнение очереди входов; тест остановлен |
 | `0xe007` | Отказ передачи события в Lacon |
 | `0xe008` | Счётчик циклов DWT не запустился |
+| `0xe009` | XIP: неожиданный ROM clock tree или неактивный SPIFI memory mode |
+| `0xe00a` | XIP: readback настройки SPIFI не совпал с записанным |
+| `0xe00b` | Cache probe: хэши cached/uncached не совпали; результат виден на LCD |
 | `0xf0000000 OR IPSR` | Fault/неожиданное исключение |
 
 UART/USB console не реализована. Ошибки libc I/O возвращают отказ, а не фиктивный
@@ -374,7 +431,9 @@ UART/USB console не реализована. Ошибки libc I/O возвра
 ## Происхождение и reference
 
 Mayhem reference: `../portapack-mayhem.strijar`, commit `fd78b3b159f108d866931038dfdb2c6832ea447f`.
-HackRF reference: `../hackrf`, commit `13dacd81e6c97f5b07928ed4362846c40d6a4f7f`.
+Текущий HackRF reference: `../portapack-mayhem.strijar/hackrf`, commit
+`b80cddb56bbfd01c9a951dc5000826b53f463767`. Отдельного `../hackrf` здесь нет;
+в предыдущих итерациях использовался commit `13dacd81e6c97f5b07928ed4362846c40d6a4f7f`.
 
 - [Mayhem portapack_hal.hpp](../portapack-mayhem.strijar/firmware/common/portapack_hal.hpp),
   [gpio.hpp](../portapack-mayhem.strijar/firmware/common/gpio.hpp) и
@@ -392,12 +451,12 @@ HackRF reference: `../hackrf`, commit `13dacd81e6c97f5b07928ed4362846c40d6a4f7f`
   SYSOFF сохраняется равным 0; отдельного GPIO удержания питания не предполагается.
 - [H4M Power_Switch_Schematic.pdf](../portapack-mayhem.strijar/hardware/portapack_h4m/Power_Switch_Schematic.pdf):
   BQ24075/MAX17055; схема просмотрена визуально. Ревизия реальной платы не подтверждена.
-- [HackRF memory map](../hackrf/firmware/common/LPC4320_M4_memory.ld),
-  [DFU build](../hackrf/firmware/hackrf-common.cmake),
-  [DFU header](../hackrf/firmware/dfu.py),
-  [linker с data LMA](../hackrf/firmware/libopencm3/lib/lpc43xx/m4/libopencm3_lpc43xx.ld):
+- [HackRF memory map](../portapack-mayhem.strijar/hackrf/firmware/common/LPC4320_M4_memory.ld),
+  [DFU build](../portapack-mayhem.strijar/hackrf/firmware/hackrf-common.cmake),
+  [DFU header](../portapack-mayhem.strijar/hackrf/firmware/dfu.py),
+  [linker с data LMA](../portapack-mayhem.strijar/hackrf/firmware/libopencm3/lib/lpc43xx/m4/libopencm3_lpc43xx.ld):
   банки и упаковка; соседний `ram_only.ld` для загрузки ELF не использован.
-- [libopencm3 LPC43xx register headers](../hackrf/firmware/libopencm3/include/libopencm3/lpc43xx/memorymap.h)
+- [libopencm3 LPC43xx register headers](../portapack-mayhem.strijar/hackrf/firmware/libopencm3/include/libopencm3/lpc43xx/memorymap.h)
   и соседние `cgu.h`, `ccu.h`, `rgu.h`, `creg.h`, `gpio.h`, `scu.h`: адреса и поля.
 - [NXP UM10503 rev. 2.4](https://community.nxp.com/pwmxy87654/attachments/pwmxy87654/lpc/35170/1/UM10503.pdf):
   таблица 10 — SRAM; §5.3 — ROM header/USB boot/shadow mapping; §11.4.8 — ETB.
@@ -425,10 +484,6 @@ Build-каталоги игнорируются Git. Сохранённые в �
 остальные секции как у текущего input. CRC B4680C67 против F3C918A4 у текущего.
 Для существующей локальной контрольной сборки:
 
-```sh
-cmake --build build-scrollbar-baseline --target portaos_input_test -j4
-dfu-util --device 1fc9:000c --alt 0 --download build-scrollbar-baseline/portaos_input_test.dfu
-```
 
 Эти файлы не входят в checkout. Для повторного создания контрольной сборки нужны
 этот исходник из dbb54c8 и отдельный CMake override только для него; обычный
@@ -436,8 +491,284 @@ checkout всегда собирает текущую закреплённую �
 
 ## Следующий минимальный шаг
 
-Текущая проверка M2 завершена. Один Next/Previous на щелчок с новым порогом,
-удержание Select и быстрые вращения подтверждены владельцем. Следующий шаг —
-согласовать дальнейший этап. При дальнейшей оптимизации сравнивать одинаковые
-press/release и новую полную S/O/F на одной сборке. XIP, SD loader, SDK/ABI,
-DSP/IPC и запуск M0 core не начинать без отдельного согласования.
+Выполнить ручной XIP-тест ниже. Для RAM подтверждены Next/Previous на каждый
+щелчок, удержание Select и быстрые вращения. Первый XIP загрузился, но
+владелец сообщил о сильном замедлении; следующий шаг — тест fast SPIFI.
+SD loader, SDK/ABI, DSP/IPC и запуск M0 core не входят в текущий этап.
+
+## XIP: первый запуск из SPI Flash
+
+`portaos_input_xip` — тот же экран входов, но код, константы и векторы находятся
+в cached SPIFI window 0x14000000. В Flash по offset 0 лежат MSP и Thumb reset
+vector. Headerless ROM boot описан в [NXP UM10503 §5.3.6.4](https://community.nxp.com/pwmxy87654/attachments/pwmxy87654/lpc/22545/1/UM10503.pdf).
+Boot ROM настраивает SPIFI и читает начальные векторы через 0x80000000;
+reset vector переводит исполнение на cached адрес. DFU header/suffix этому BIN
+не добавляются; RAM DFU packer такой адрес reset отклоняет.
+
+Startup устанавливает M4MEMMAP и VTOR в 0x14000000, удерживает M0APP reset,
+включает FPU, копирует data из Flash в SRAM1 и функцию настройки SPIFI
+в SRAM0, очищает bss и вызывает
+конструкторы через существующий runtime. В memory-режиме до C++ заполняется
+резерв стека. Полного framebuffer нет; аппаратные адаптеры остаются в PortaOS.
+
+В XIP нельзя выключать PLL1, питающий SPIFI. Поэтому RAM-последовательность
+настройки clocks исключена из XIP target. Сохраняются настройки ROM:
+IRC ×24 → PLL1 288 MHz, IDIVC /3 → M4 96 MHz, IDIVB /9 → SPIFI 32 MHz.
+Чтением регистров проверяются источник, делители, PLL lock и SPIFI MCINIT.
+Неожиданные настройки дают e009 до LCD; fallback ROM 18 MHz пока не поддержан.
+Первый образ с сохранением ROM-настроек загрузился, но владелец сообщил о
+сильном замедлении и P, не помещающемся в строке. Точные значения пока неизвестны.
+
+Теперь `PORTAOS_XIP_FAST_SPIFI=ON` (по умолчанию) применяет настройки
+Mayhem configure_spifi: SCU P3_3..P3_8 = 0xf3, SPIFI CTRL = 0x6001ffff
+(prefetch, длинный timeout, sampling falling edge/feedback), IDIVB /3 → 96 MHz.
+Перенастройка выполняется из `.ramfunc` в SRAM0 при отключённых IRQ, после
+проверки ROM clock tree и включения SCU clock. Функция с literal pool занимает
+100 байт, не вызывает Flash-код. DSB/ISB окружают перенастройку; readback
+CTRL/IDIVB проверяется (e00a при несовпадении). PLL1 и M4 clock не меняются.
+SPIFI не сбрасывается, CMD/MCMD и Flash status registers не переписываются.
+Никаких erase/program команд в PortaOS нет. Владелец сообщил для fast-образа S104/O141/F16 и D73/L67/P73 ms.
+Сумма S/O/F около 261 ms; тип события (press/release) не уточнён.
+L/P и D уже входят в O и S, повторно к сумме не добавляются.
+Без численной ROM-серии эффект одной настройки SPIFI не вычисляем.
+
+Заимствованные настройки и порядок операций — из Mayhem board.cpp, лицензия
+этого файла Apache-2.0. Notices сохранены в [spifi.cpp](platform/lpc4320/spifi.cpp),
+полный текст — [Apache-2.0.txt](licenses/Apache-2.0.txt). Общая лицензия PortaOS
+не выбиралась; Lacon не менялся.
+
+### Сборка
+
+
+Опция по умолчанию OFF; при ON обязательна частота input 96 MHz.
+Существующие RAM targets продолжают создавать BIN/DFU; XIP создаёт ELF/BIN/MAP,
+без DFU. XIP validator проверяет размер ≤1 MiB, MSP и все 79 handler vectors.
+Не добавлен формат образа приложения или будущий SDK.
+
+Для отдельного измерения памяти:
+
+
+Для A/B с ROM-настройками, но с читаемым P в ms:
+
+
+ROM-вариант ELF/BIN: 104928/67616 байт, `.ramfunc` отсутствует. Первоначальный
+аппаратный замер относился к ROM-варианту со старой строкой P в us.
+
+### Бюджет памяти GCC 15.2.1
+
+TN, 96 MHz M4, fast render ON; размеры в байтах:
+
+| Артефакт/секция | RAM timing | XIP timing | XIP memory |
+|---|---:|---:|---:|
+| ELF | 104692 | 109192 | 109552 |
+| BIN | 67600 | 67776 | 67864 |
+| DFU | 68128 | — | — |
+| `.vectors` | 320, SRAM0 | 320, Flash | 320, Flash |
+| `.text` + rodata | 67176, SRAM0 | 67248, Flash | 67340, Flash |
+| `.ramfunc`, SRAM0; LMA в Flash | 0 | 100 | 100 |
+| `.ARM.exidx` | 8, SRAM0 | 8, Flash | 8, Flash |
+| `.data`, SRAM1; LMA в образе | 96 | 96 | 96 |
+| `.bss`, SRAM1 | 4040 | 4040 | 4048 |
+| `.heap`, SRAM1 | 16384 | 16384 | 16384 |
+| `.stack`, SRAM1 | 8192 | 8192 | 8192 |
+| SRAM0, включая ROM DFU padding | 68096 | 100 | 100 |
+| SRAM1 с резервами | 28712 | 28712 | 28720 |
+| Flash, из 1048576 | 0 для RAM-образа | 67776 | 67864 |
+
+SRAM0 0x10000000..0x10018000 занята на 100 байт в fast XIP. SRAM1 остаётся
+0x10080000..0x1008a000; промежуток heap–stack 12248/12240 байт (timing/memory).
+Три AHB/ETB банка не используются. Heap/stack резервы не сокращены по
+предыдущим аппаратным показаниям: XIP может изменить глубину/время обработки IRQ.
+
+### Ручная запись и восстановление
+
+**Запись через hackrf_spiflash стирает всю SPI Flash, включая Mayhem.**
+Команды выполняет владелец. До записи сохранить полный backup и иметь
+проверенный DFU firmware для своей ранней HackRF One, предоставляющий USB API
+hackrf_spiflash. PortaOS этот USB API не реализует. ROM DFU позволяет загрузить
+такой firmware в RAM для восстановления после неудачного XIP boot.
+
+Начать из штатного Mayhem в HackRF mode либо из проверенного HackRF USB firmware.
+При нескольких устройствах добавить `-d SERIAL` ко всем hackrf_spiflash командам.
+Ниже — синтаксис установленного локально hackrf_spiflash (проверен через -h):
+
+
+Затем обычный reset без кнопки DFU. Ожидается экран входов; проверить Select,
+направления, каждый щелчок и быстрые вращения. Образ memory записывается так же,
+но путь `build-xip-memory/portaos_input_xip.bin`, длина readback 67864 байта.
+Размеры readback надо обновлять при изменении BIN.
+
+В новых версиях hackrf_spiflash может быть проверка совместимости по HackRF USB
+metadata, которой у PortaOS нет. Локальный reference поддерживает `-i` для её
+явного отключения, установленная утилита такого ключа не имеет. Использовать
+`-i` только если он есть в `hackrf_spiflash -h` и выбран именно pre-r6 HackRF One.
+
+Если XIP не загрузился или нужен возврат Mayhem: войти кнопками в ROM DFU,
+вручную загрузить проверенный HackRF USB DFU в RAM и восстановить backup.
+`/path/to/known-good-hackrf-one.dfu` ниже — путь владельца, не файл PortaOS:
+
+
+После успешного сравнения — reset. Чтобы временно вернуться к RAM-тесту PortaOS,
+можно вместо этого загрузить `build-xip/portaos_input_test.dfu` через ROM DFU;
+это не восстанавливает Flash. Сначала полезно записать RAM S/O/F для Select
+press/release и обычного поворота; после XIP boot повторить те же действия.
+Сравнивать только одну версию/настройки, и отдельно сверить memory ON.
+Не считать прежние RAM показатели подтверждением XIP. Более медленный SPIFI
+может изменить задержку IRQ и частоту обслуживания входов — это часть теста.
+
+### Выполненные программные проверки и reference
+
+Обе XIP-сборки собраны без предупреждений. Проверены ELF VMA/LMA, startup,
+копирование data/очистка bss, векторы и сохранение clock tree по disassembly.
+Пробные линковки с уменьшенной Flash и увеличенным heap отклонены linker ASSERT.
+RAM BIN всех трёх targets побитно совпали с предыдущими GCC 15.2.1 образами.
+9 host-тестов, 3 DFU-теста и 3 XIP-теста прошли, DFU CRC корректны.
+В том числе проверена XIP-строка P=1006 ms, ранее это было бы 1006000 us.
+ROM boot и fast XIP аппаратно подтверждены; численные времена fast XIP
+приведены выше. Пики памяти XIP ещё не получены. Flash агентом не записывалась.
+
+- [Mayhem portapack.cpp](../portapack-mayhem.strijar/firmware/application/portapack.cpp):
+  boot clock tree; [board.cpp __early_init](../portapack-mayhem.strijar/firmware/chibios-portapack/boards/PORTAPACK_APPLICATION/board.cpp)
+  описывает те же настройки ROM. Настройки configure_spifi адаптированы в отдельной SRAM-функции PortaOS.
+- [memory_map.hpp](../portapack-mayhem.strijar/firmware/common/memory_map.hpp) и
+  [lpc43xx.inc](../portapack-mayhem.strijar/firmware/chibios-portapack/os/hal/platforms/LPC43xx/lpc43xx.inc):
+  cached/uncached SPIFI windows; [HackRF LPC4320 map](../portapack-mayhem.strijar/hackrf/firmware/common/LPC4320_M4_memory.ld):
+  1 MiB Flash и SRAM banks.
+- [cgu.h](../portapack-mayhem.strijar/hackrf/firmware/libopencm3/include/libopencm3/lpc43xx/cgu.h),
+  [spifi.h](../portapack-mayhem.strijar/hackrf/firmware/libopencm3/include/libopencm3/lpc43xx/spifi.h):
+  адреса/поля проверок clocks и MCINIT.
+- [hackrf_spiflash.c](../portapack-mayhem.strijar/hackrf/host/hackrf-tools/src/hackrf_spiflash.c):
+  backup/readback, full-chip erase перед записью и флаг совместимости новых версий.
+- [xip.ld](platform/lpc4320/xip.ld), [startup.S](platform/lpc4320/startup.S),
+  [platform.cpp](platform/lpc4320/platform.cpp): реализация PortaOS; Lacon не менялся.
+
+
+## Проверка CLIMIT и cached/uncached
+
+Проверка ELF текущего fast-образа: reset 0x14000141, GUI и bitmap шрифта
+находятся в cached window 0x14000000. M4MEMMAP/VTOR также указывают туда.
+Uncached window — 0x80000000, согласно Mayhem lpc43xx.inc/memory_map.hpp.
+Сам выбор окна не исключает ограничение аппаратного кэша через CLIMIT.
+
+[UM10503 §23.6.5](https://community.nxp.com/pwmxy87654/attachments/pwmxy87654/lpc/22545/1/UM10503.pdf)
+определяет CLIMIT (0x40003010) как верхнюю границу кэшируемых смещений,
+отсчитываемых от начала Flash. Reset value — 0x08000000. При L=0 кэшируемой
+области нет; при L≥0x00100000 покрыта вся наша 1 MiB Flash. Значение после
+ROM boot зависит от варианта запуска. Владелец сообщил L=10000000; это
+значение не ограничивает нашу Flash. В этом тесте CLIMIT только читается.
+
+
+После сравнения — обычный reset. Это статический экран вместо теста входов;
+кнопки не обрабатываются. Режим имеет приоритет над memory diagnostics.
+Он показывает:
+
+| Поле | Смысл |
+|---|---|
+| L | CLIMIT, 8 hex цифр, без префикса 0x |
+| T | SPIFI CTRL, 8 hex цифр; после fast setup ожидается 6001FFFF |
+| M | SPIFI MCMD, 8 hex цифр — команда чтения, оставленная ROM |
+| C | cached: 4096 чтений 32-bit, время в us |
+| U | uncached: тот же цикл и адреса внутри Flash, время в us |
+| Data | совпадение 32-bit FNV-хэшей данных двух серий |
+
+Тест исполняется из SRAM0 до включения input IRQ. Оба измерения вызывают
+одну функцию: прогрев первых 16 слов, затем 4096 volatile чтений по кругу
+из этих 64 байт; время DWT включает цикл/хэш и barriers. Вначале читается
+cached 0x14000000, затем uncached 0x80000000. Источник — начало нашего образа,
+новых массивов Flash/RAM для теста не добавлено. Регистры снимаются до чтений.
+Измерение проверяет повторные **data loads** небольшого блока; оно не является
+измерением промахов instruction cache или скорости всего GUI. Совпадение
+хэшей не является исчерпывающим тестом целостности всей Flash. C≈U само по себе
+не доказывает отключённый кэш: результат нужно читать вместе с L/T/M.
+
+Для контрольной сборки с настройками ROM и тем же probe:
+
+
+В fast probe ELF/BIN **100816/63672 B**. Размещение:
+Flash `.vectors` 320, `.text`/rodata 62984, `.ARM.exidx` 8;
+SRAM0 `.ramfunc` 260 B (также LMA во Flash); SRAM1 `.data` 96 (LMA Flash),
+`.bss` 3904, heap 16384, stack 8192 — всего **28576 B** с резервами.
+AHB/ETB не используются. Меньший размер относительно input test связан
+с отсутствием Group/Button/очереди входов в этом статическом экране.
+
+Проверены обе сборки, векторы, SRAM VMA/LMA и disassembly: измерительный цикл,
+его литералы и вызовы остаются в SRAM. Девять host-тестов проходят, включая
+ширину hex-строк и времён probe. Аппаратный замер владельца:
+L=10000000, T=2009FFFF, M=EB130000, C=426 us, U=426 us, Data: same.
+Вариант образа уточняется: локальный build-xip-cache имеет FAST=ON,
+его SRAM-функция записывает и проверяет T=6001FFFF до включения LCD.
+Поэтому считать этот замер подтверждением fast-настроек пока нельзя.
+Reference регистров: [spifi.h](../portapack-mayhem.strijar/hackrf/firmware/libopencm3/include/libopencm3/lpc43xx/spifi.h).
+Реализация: [spifi_probe.cpp](platform/lpc4320/spifi_probe.cpp),
+[cache_test.cpp](system/cache_test.cpp). Следующий шаг — уточнить записанный
+вариант и сравнить readback с BIN командами выше; GUI остаётся в Flash.
+
+### Если readback возвращает Pipe error
+
+Владелец получил `hackrf_spiflash_read() failed: Pipe error (-1000)`
+на запросе 63672 B; совпадение Flash с BIN пока не проверено.
+В локальном HackRF reference host делит чтение на блоки до 256 B,
+а firmware допускает неполный последний блок, поэтому некратность
+63672 размеру страницы сама по себе не объясняет отказ.
+Reference: [host read loop](../portapack-mayhem.strijar/hackrf/host/hackrf-tools/src/hackrf_spiflash.c),
+[USB read handler](../portapack-mayhem.strijar/hackrf/firmware/hackrf_usb/usb_api_spiflash.c).
+
+После запуска HackRF USB firmware в RAM, без reset в PortaOS:
+
+
+Нужны оба вывода. Если уже первый блок даёт Pipe error, увеличение длины
+или её округление не устранит причину; сначала проверить активную USB
+прошивку и совместимость host/firmware. PortaOS не реализует HackRF USB API.
+
+Получен ответ устройства: HackRF One, firmware c95f6035/API 1.13,
+libhackrf 0.5 (version unknown). Чтение 256 B вывело Reading без сообщения
+об ошибке; размер файла и exit status пока не сообщены. Следующий тест:
+
+
+Это проверяет readback целыми страницами; причина отказа неполного чтения
+пока не установлена. Команды только читают Flash.
+
+## XIP: сравнение горячего кода в SRAM0
+
+Уточнение аппаратных результатов: файл 63544 B соответствовал ROM probe.
+После смены образа владелец подтвердил T=6001FFFF; L=10000000,
+M=EB130000, C=U=426 us, Data: same остались прежними. Fast CTRL теперь
+подтверждён. Чтение 65536 B прошло; предыдущий отказ 63672 B пока не объяснён.
+Равенство C/U не измеряет стоимость исполнения GUI из Flash.
+
+Опция PORTAOS_XIP_RAM_HOT_CODE=ON переносит только .text пяти объектов
+Lacon: bitmap_font, draw_blend_rgb565, style, object_style, object_layout.
+Четыре из них уже выбраны измерениями для -O2 в cmake/lacon-speed.cmake;
+layout добавлен для сравнения L. Константы, bitmap шрифта, оставшийся GUI
+и системный код остаются во Flash. Это эксперимент с размещением, не
+утверждение о причине задержек и не подтверждённое ускорение.
+Lacon не изменён; выбор делает сгенерированный CMake linker script.
+Startup копирует .ramfunc до C++ и при FAST_SPIFI=OFF тоже.
+
+
+После успешного сравнения — reset и замеры S/O/F, D/L/P отдельно при
+нажатии/отпускании Select. Это снова экран входов, а не статический probe.
+Для контрольного input использовать build-xip/portaos_input_xip.bin с
+RAM_HOT_CODE=OFF, FAST_SPIFI=ON, CACHE_DIAGNOSTICS=OFF. Оба BIN — XIP,
+не DFU. Размеры readback актуальны только для указанных сборок; округлять
+длину чтения вверх до 256 B, сравнивать ровно размер BIN.
+
+GCC 15.2.1 ELF/BIN: **113844/68168 B**. Размещение:
+
+| Банк | Секции | Байты |
+|---|---|---:|
+| Flash | vectors / text+rodata / exidx | 320 / 59376 / 8 |
+| SRAM0 | ramfunc (копия из Flash) | 8368 |
+| SRAM1 | data / bss / heap / stack | 96 / 4040 / 16384 / 8192 |
+
+SRAM1 с резервами 28712 B; Flash также хранит загрузочные копии ramfunc/data.
+AHB/ETB не используются. ASSERT границ банков сохранены; ELF проверен:
+bitmap_glyph=100005D4, blend_glyph=10000DB0, update_layout=10001F70;
+glyph_bitmap=1400A0C4, reset=14000141 (Thumb). Векторы остаются во Flash.
+Проверены FAST ON/OFF и копирование startup, 9 host-, 3 DFU-, 3 XIP-теста;
+RAM input BIN совпадает с прежним. Владелец подтвердил D5/L3/P13 и S15/O16/F11 ms; press/release не уточнён.
+
+Изменены CMakeLists.txt, platform/lpc4320/xip.ld, platform/lpc4320/startup.S,
+README.md, TODO.md, BRINGUP.md. Карта банков сверена с локальными
+[Mayhem memory_map.hpp](../portapack-mayhem.strijar/firmware/common/memory_map.hpp)
+и [HackRF linker map](../portapack-mayhem.strijar/hackrf/firmware/common/LPC4320_M4_memory.ld).

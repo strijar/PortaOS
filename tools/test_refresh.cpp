@@ -60,6 +60,19 @@ int main() {
     lacon::DrawBuffer         buffer;
     Counter                   output;
 
+#if PORTAOS_XIP
+    // Probe register lines and microsecond results must fit without wrapping.
+    for (const char *text : { "SPIFI cache", "L AAAAAAAA", "T AAAAAAAA", "M AAAAAAAA", "C 999999 us", "U 999999 us", "Data: DIFFER", "4096 x 32 bit" }) {
+        lacon::TextDescriptor descriptor;
+        lacon::Size           size;
+
+        descriptor.font = &font;
+        descriptor.text = text;
+        descriptor.wrap = false;
+        assert(lacon::measure_text(descriptor, 224, size) && size.width <= 224);
+    }
+#endif
+
     assert(root.set_size(240, 320));
     assert(root.set_local_style(lacon::StyleProperty::BgColor, lacon::Color::hex(0x102030)));
     assert(root.set_local_style(lacon::StyleProperty::BgOpacity, 255));
@@ -115,7 +128,12 @@ int main() {
 
     const RenderProfile sample { portaos::core_mhz * 1000 * 20, portaos::core_mhz * 1000 * 12, portaos::core_mhz * 1000 * 5, portaos::core_mhz * 1000 * 2, portaos::core_mhz * 1000 * 4 };
 
+#if PORTAOS_XIP
+    screen.timing(portaos::core_mhz * 1000 * 1035, portaos::core_mhz * 1000 * 5, sample);
+#else
     screen.timing(portaos::core_mhz * 1000 * 35, portaos::core_mhz * 1000 * 5, sample);
+#endif
+
     assert(display.refresh() && output.pixels == 2 * 216 * 36);
     compare_full(display, output);
 
@@ -124,24 +142,40 @@ int main() {
 
     for (auto *child = root.first_child(); child; child = child->next_sibling()) {
         if (child->position().y == 0) {
+#if PORTAOS_XIP
+            assert(std::strcmp(static_cast<lacon::Label *>(child)->text(), "S20 O1010 F5") == 0);
+#else
             assert(std::strcmp(static_cast<lacon::Label *>(child)->text(), "S20 O10 F5") == 0);
+#endif
             found_timing = true;
         } else if (child->position().y == 36) {
+#if PORTAOS_XIP
+            assert(std::strcmp(static_cast<lacon::Label *>(child)->text(), "D12 L4 P1006") == 0);
+#else
             assert(std::strcmp(static_cast<lacon::Label *>(child)->text(), "D12 L4 P6000") == 0);
+#endif
 
             lacon::TextDescriptor descriptor;
             lacon::Size           size;
 
             descriptor.font = &font;
-            descriptor.text = "D12 L4 P9999";
+            descriptor.text = static_cast<lacon::Label *>(child)->text();
             descriptor.wrap = false;
+            assert(lacon::measure_text(descriptor, 216, size) && size.width <= 216);
+            descriptor.text = "D12 L4 P9999";
             assert(lacon::measure_text(descriptor, 216, size) && size.width <= 216);
             found_detail = true;
         }
     }
 
     assert(found_timing && found_detail);
+
+#if PORTAOS_XIP
+    screen.timing(portaos::core_mhz * 1000 * 1035, portaos::core_mhz * 1000 * 5, sample);
+#else
     screen.timing(portaos::core_mhz * 1000 * 35, portaos::core_mhz * 1000 * 5, sample);
+#endif
+
     assert(display.refresh() && output.pixels == 0); // No diagnostic redraw loop.
     std::printf("render sequence digest: %08x\n", output.digest);
 }

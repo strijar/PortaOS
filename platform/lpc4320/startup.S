@@ -29,12 +29,20 @@ Reset_Handler:
     ldr r0, =0x40053104
     mov r1, #0x01000000
     str r1, [r0]
-    /* Explicit SRAM0 shadow mapping and vector table alias. */
+    /* Linker-selected shadow mapping and vector table (SRAM or SPIFI XIP). */
     ldr r0, =0x40043100
+#if PORTAOS_XIP
+    ldr r1, =__shadow_base
+#else
     ldr r1, =0x10000000
+#endif
     str r1, [r0]
     ldr r0, =0xe000ed08
+#if PORTAOS_XIP
+    ldr r1, =__vector_base
+#else
     movs r1, #0
+#endif
     str r1, [r0]
     /* Enable CP10/CP11 before entering hard-float C++. */
     ldr r0, =0xe000ed88
@@ -59,6 +67,18 @@ Reset_Handler:
     str r3, [r1], #4
     b 3b
 4:
+#if PORTAOS_XIP && (PORTAOS_XIP_FAST_SPIFI || PORTAOS_XIP_CACHE_DIAGNOSTICS || PORTAOS_XIP_RAM_HOT_CODE)
+    ldr r0, =__ramfunc_load
+    ldr r1, =__ramfunc_start
+    ldr r2, =__ramfunc_end
+8:  cmp r1, r2
+    bcs 9f
+    ldr r3, [r0], #4
+    str r3, [r1], #4
+    b 8b
+9:  dsb
+    isb
+#endif
 #if PORTAOS_MEMORY_DIAGNOSTICS
     /* No stack users yet: paint the whole MSP reserve before C++/constructors. */
     ldr r1, =__stack_bottom

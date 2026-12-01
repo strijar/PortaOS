@@ -21,7 +21,12 @@ class InputScreen {
         up_ = counter(root, font, "Up:", 184);
         click_ = counter(root, font, "Click:", 220);
         timing_ = label(root, font, core_mhz == 96 ? "96 MHz S/O/F" : "12 MHz S/O/F", 0);
+
+#if PORTAOS_XIP
+        detail_ = label(root, font, "D/L/P ms", 36);
+#else
         detail_ = label(root, font, "D/L ms P us", 36);
+#endif
 
         auto *button = new (std::nothrow) lacon::Button(&root);
 
@@ -58,7 +63,12 @@ class InputScreen {
         const uint32_t     other = total_cycles - flush_cycles - profile.software;
 
         timing_line(*timing_, "S%lu O%lu F%lu", profile.software / scale, other / scale, flush_cycles / scale);
+
+#if PORTAOS_XIP
+        timing_line(*detail_, "D%lu L%lu P%lu", profile.decode / scale, profile.layout / scale, (other - profile.layout) / scale);
+#else
         timing_line(*detail_, "D%lu L%lu P%lu", profile.decode / scale, profile.layout / scale, (other - profile.layout) / core_mhz);
+#endif
     }
 
   private:

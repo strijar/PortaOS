@@ -14,6 +14,10 @@
 extern "C" {
 
 volatile uint32_t portaos_status;
+
+#if PORTAOS_XIP && PORTAOS_XIP_FAST_SPIFI
+bool portaos_spifi_fast() noexcept;
+#endif
 }
 
 namespace portaos {
@@ -29,22 +33,49 @@ volatile uint32_t &reg(uintptr_t address) noexcept {
 }
 
 bool platform_init() noexcept {
+#if PORTAOS_XIP
+    // Validate the ROM clock tree first: changing PLL1 would stall XIP fetches.
+    // Mayhem board.cpp __early_init: PLL1 IRC*24, IDIVC /3, IDIVB /9.
+    static_assert(core_mhz == 96, "First XIP test preserves the ROM 96 MHz clock");
+
+    constexpr uint32_t pll_mask = (31u << 24) | (255u << 16) | (3u << 12) | 0x83u;
+    constexpr uint32_t pll_value = (1u << 24) | (23u << 16) | (1u << 7);
+    constexpr uint32_t divider_mask = (31u << 24) | (15u << 2) | 1u;
+    constexpr uint32_t base_mask = (31u << 24) | 1u;
+
+    if ((reg(0x40050044) & pll_mask) != pll_value || !(reg(0x40050040) & 1u) ||
+        (reg(0x40050050) & divider_mask) != ((9u << 24) | (2u << 2)) ||
+        (reg(0x4005004c) & divider_mask) != ((9u << 24) | (8u << 2)) ||
+        (reg(0x4005006c) & base_mask) != (14u << 24) ||
+        (reg(0x40050070) & base_mask) != (13u << 24) ||
+        !(reg(0x4000301c) & 1u))
+        stop(0xe009); // Unexpected boot clocks or inactive SPIFI memory mode.
+
+    running_mhz = 96;
+#else
     // UM10503 CGU BASE_M4_CLK: IRC=1, AUTOBLOCK=1, PD=0.
     reg(0x4005006c) = (1u << 24) | (1u << 11);
     asm volatile("dsb\n isb" ::: "memory");
+#endif
 
     // CCU1 M4 BUS, GPIO and SCU branch clocks: RUN=1.
     reg(0x40051400) |= 1;
     reg(0x40051410) |= 1;
     reg(0x40051530) |= 1;
 
-    // Polling SysTick on the explicitly selected 12 MHz IRC. No IRQs.
+#if PORTAOS_XIP && PORTAOS_XIP_FAST_SPIFI
+    if (!portaos_spifi_fast())
+        stop(0xe00a);
+#endif
+
+    // Polling SysTick on the checked core clock. No IRQs.
     reg(0xe000e010) = 0;
     reg(0xe000e014) = 0xffffff;
     reg(0xe000e018) = 0;
     reg(0xe000e010) = 5;
     delay_us(10);
 
+#if !PORTAOS_XIP
     if (core_mhz == 96) {
         // Mayhem boot scheme: IRC 12 MHz * 24 = 288 MHz PLL1, IDIVC /3 = 96 MHz.
         // M4 remains on IRC until PLL is locked and divider configured.
@@ -69,6 +100,7 @@ bool platform_init() noexcept {
         asm volatile("dsb\n isb" ::: "memory");
         running_mhz = 96;
     }
+#endif
 
     // RESET_ACTIVE_STATUS1: 0 means reset asserted for M0APP.
     return (reg(0x40053154) & (1u << 24)) == 0;

@@ -4,6 +4,10 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+option(PORTAOS_XIP_RAM_HOT_CODE "Run measured GUI hot paths from SRAM0 in XIP builds" ON)
+option(PORTAOS_XIP_CACHE_DIAGNOSTICS "Build a static read-only SPIFI cache diagnostic screen" OFF)
+option(PORTAOS_XIP_FAST_SPIFI "Apply Mayhem SPIFI prefetch/timing and 96 MHz clock from SRAM" ON)
+option(PORTAOS_BUILD_XIP "Build experimental ROM-boot SPI Flash input image" ON)
 option(PORTAOS_LCD_IPS "Use Mayhem IPS inversion and gamma (otherwise TN)" OFF)
 option(PORTAOS_MEMORY_DIAGNOSTICS "Show heap/stack watermarks instead of input timing" OFF)
 set(PORTAOS_INPUT_MHZ 96 CACHE STRING "Input diagnostic M4 clock: 12 or 96 MHz")
@@ -22,8 +26,43 @@ target_compile_options(lacon PRIVATE -Os -ffunction-sections -fdata-sections)
 include(cmake/lacon-speed.cmake)
 include(cmake/render-profile.cmake)
 
-foreach(target portaos_ram portaos_lcd_test portaos_input_test)
-    add_executable(${target}
+set(portaos_targets portaos_ram portaos_lcd_test portaos_input_test)
+if(PORTAOS_BUILD_XIP)
+    if(NOT PORTAOS_INPUT_MHZ STREQUAL "96")
+        message(FATAL_ERROR "XIP preserves ROM clocks and requires PORTAOS_INPUT_MHZ=96")
+    endif()
+    set(portaos_targets portaos_input_xip)
+endif()
+
+foreach(target IN LISTS portaos_targets)
+    set(linker_script "${CMAKE_CURRENT_SOURCE_DIR}/platform/lpc4320/ram.ld")
+    if(target STREQUAL "portaos_input_xip")
+        set(PORTAOS_XIP_FLASH_TEXT "*(.text*)")
+        set(PORTAOS_XIP_RAM_TEXT "")
+        if(PORTAOS_XIP_RAM_HOT_CODE)
+            # Keep font data and cold GUI code in Flash; select archive members
+            # without changing Lacon sources or the shared RAM target library.
+            set(hot_members
+                "*liblacon.a:bitmap_font.cpp.obj"
+                "*liblacon.a:draw_blend_rgb565.cpp.obj"
+                "*liblacon.a:style.cpp.obj"
+                "*liblacon.a:object_style.cpp.obj"
+                "*liblacon.a:object_layout.cpp.obj")
+            list(JOIN hot_members " " hot_exclude)
+            set(PORTAOS_XIP_FLASH_TEXT "*(EXCLUDE_FILE (${hot_exclude}) .text*)")
+            foreach(member IN LISTS hot_members)
+                string(APPEND PORTAOS_XIP_RAM_TEXT "${member}(.text*)\n        ")
+            endforeach()
+        endif()
+        set(linker_script "${CMAKE_CURRENT_BINARY_DIR}/portaos_xip.ld")
+        configure_file(platform/lpc4320/xip.ld "${linker_script}" @ONLY)
+    endif()
+    # Legacy static RAM tests remain explicit targets only.
+    set(target_exclusion "")
+    if(target STREQUAL "portaos_ram" OR target STREQUAL "portaos_lcd_test")
+        set(target_exclusion EXCLUDE_FROM_ALL)
+    endif()
+    add_executable(${target} ${target_exclusion}
         platform/lpc4320/startup.S
         platform/lpc4320/runtime.cpp
         platform/lpc4320/platform.cpp
@@ -40,20 +79,35 @@ foreach(target portaos_ram portaos_lcd_test portaos_input_test)
     else()
         target_compile_definitions(${target} PRIVATE PORTAOS_GUI=0)
     endif()
-    if(target STREQUAL "portaos_input_test")
-        target_sources(${target} PRIVATE boards/h4m/controls.cpp boards/h4m/input.cpp system/input_test.cpp system/render_profile.cpp)
+    if(target STREQUAL "portaos_input_xip")
+        target_compile_definitions(${target} PRIVATE PORTAOS_XIP=1 PORTAOS_XIP_RAM_HOT_CODE=$<BOOL:${PORTAOS_XIP_RAM_HOT_CODE}> PORTAOS_XIP_FAST_SPIFI=$<BOOL:${PORTAOS_XIP_FAST_SPIFI}> PORTAOS_XIP_CACHE_DIAGNOSTICS=$<BOOL:${PORTAOS_XIP_CACHE_DIAGNOSTICS}>)
+        if(PORTAOS_XIP_FAST_SPIFI)
+            target_sources(${target} PRIVATE platform/lpc4320/spifi.cpp)
+        endif()
+    endif()
+    if(target MATCHES "^portaos_input_")
+        if(target STREQUAL "portaos_input_xip" AND PORTAOS_XIP_CACHE_DIAGNOSTICS)
+            target_sources(${target} PRIVATE platform/lpc4320/spifi_probe.cpp system/cache_test.cpp)
+        else()
+            target_sources(${target} PRIVATE boards/h4m/controls.cpp boards/h4m/input.cpp system/input_test.cpp)
+        endif()
+        target_sources(${target} PRIVATE system/render_profile.cpp)
         target_link_options(${target} PRIVATE ${PORTAOS_RENDER_WRAP_OPTIONS})
         target_compile_definitions(${target} PRIVATE PORTAOS_INPUT=1 PORTAOS_MEMORY_DIAGNOSTICS=$<BOOL:${PORTAOS_MEMORY_DIAGNOSTICS}> PORTAOS_CORE_MHZ=${PORTAOS_INPUT_MHZ})
     endif()
     target_link_options(${target} PRIVATE -nostartfiles --specs=nano.specs
-        -T${CMAKE_CURRENT_SOURCE_DIR}/platform/lpc4320/ram.ld
+        -T${linker_script}
         -Wl,--gc-sections,--print-memory-usage,-Map=${CMAKE_CURRENT_BINARY_DIR}/${target}.map)
     set_target_properties(${target} PROPERTIES SUFFIX .elf
-        LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/lpc4320/ram.ld;${CMAKE_CURRENT_SOURCE_DIR}/tools/dfu.py")
+        LINK_DEPENDS "${linker_script};${CMAKE_CURRENT_SOURCE_DIR}/tools/dfu.py;${CMAKE_CURRENT_SOURCE_DIR}/tools/check_xip.py")
+    if(target STREQUAL "portaos_input_xip")
+        set(image_command ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_xip.py ${target}.bin)
+    else()
+        set(image_command ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/dfu.py ${target}.bin ${target}.dfu)
+    endif()
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${target}> ${target}.bin
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/dfu.py
-            ${target}.bin ${target}.dfu
+        COMMAND ${image_command}
         COMMAND ${CMAKE_SIZE} -A $<TARGET_FILE:${target}>
         VERBATIM)
 endforeach()
