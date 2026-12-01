@@ -21,6 +21,13 @@ uint32_t lcd_flush_cycles = 0;
     if (!display.valid() || !display.refresh())
         portaos::stop(0xe005);
 
+#if PORTAOS_MEMORY_DIAGNOSTICS
+    screen.memory(portaos::heap_peak_bytes(), portaos::stack_used_bytes());
+
+    if (!display.refresh())
+        portaos::stop(0xe005);
+#endif
+
     portaos::lcd::backlight(true);
     portaos_status = 0x102;
     portaos::controls::start();
@@ -53,7 +60,12 @@ uint32_t lcd_flush_cycles = 0;
 
             const uint32_t elapsed = portaos::cycle_count() - start;
 
+#if PORTAOS_MEMORY_DIAGNOSTICS
+            (void) elapsed;
+            screen.memory(portaos::heap_peak_bytes(), portaos::stack_used_bytes());
+#else
             screen.timing(elapsed, lcd_flush_cycles, render_profile);
+#endif
 
             // Diagnostic header is rendered separately and excluded from its own measurement.
             if (!display.refresh())

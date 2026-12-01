@@ -58,7 +58,19 @@ Reset_Handler:
     bcs 4f
     str r3, [r1], #4
     b 3b
-4:  bl runtime_start
+4:
+#if PORTAOS_MEMORY_DIAGNOSTICS
+    /* No stack users yet: paint the whole MSP reserve before C++/constructors. */
+    ldr r1, =__stack_bottom
+    ldr r2, =__stack_top
+    ldr r3, =0xa5a5a5a5
+6:  cmp r1, r2
+    bcs 7f
+    str r3, [r1], #4
+    b 6b
+7:
+#endif
+    bl runtime_start
     b Fault_Handler
 .size Reset_Handler, .-Reset_Handler
 

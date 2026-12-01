@@ -3,6 +3,40 @@
 #include <cstddef>
 #include <sys/stat.h>
 
+#if PORTAOS_MEMORY_DIAGNOSTICS
+
+namespace {
+
+uint32_t heap_peak = 0;
+
+}
+
+extern "C" uint32_t __stack_bottom[], __stack_top[];
+
+namespace portaos {
+
+uint32_t heap_peak_bytes() noexcept {
+    return heap_peak;
+}
+
+uint32_t stack_used_bytes() noexcept {
+    static uintptr_t lowest = reinterpret_cast<uintptr_t>(__stack_top);
+    const uintptr_t  bottom = reinterpret_cast<uintptr_t>(__stack_bottom);
+    uintptr_t        untouched = bottom;
+
+    while (untouched < lowest && *reinterpret_cast<volatile uint32_t *>(untouched) == 0xa5a5a5a5u)
+        untouched += sizeof(uint32_t);
+
+    if (untouched < lowest)
+        lowest = untouched;
+
+    return reinterpret_cast<uintptr_t>(__stack_top) - lowest;
+}
+
+}
+
+#endif
+
 extern "C" {
 
 extern char       __heap_start[], __heap_end[];
@@ -35,6 +69,12 @@ void *_sbrk(ptrdiff_t increment) {
     const uintptr_t previous = end;
 
     end += increment;
+
+#if PORTAOS_MEMORY_DIAGNOSTICS
+    if (end - lower > heap_peak)
+        heap_peak = end - lower;
+#endif
+
     return reinterpret_cast<void *>(previous);
 }
 

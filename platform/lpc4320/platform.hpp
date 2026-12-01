@@ -15,6 +15,11 @@ inline uint32_t cycle_count() noexcept {
     return *reinterpret_cast<volatile uint32_t *>(0xe0001004);
 }
 
+#if PORTAOS_MEMORY_DIAGNOSTICS
+uint32_t heap_peak_bytes() noexcept;
+uint32_t stack_used_bytes() noexcept;
+#endif
+
 bool cycle_counter_start() noexcept;
 
 volatile uint32_t &reg(uintptr_t address) noexcept;

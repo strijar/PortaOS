@@ -55,8 +55,9 @@ void Decoder::sample(uint8_t raw) noexcept {
 
         quarters_ += forward ? 1 : -1;
 
-        if (quarters_ == 4 || quarters_ == -4) {
-            push({ 5, int8_t(quarters_ / 4) });
+        // Owner measured two detents per full Gray cycle on this H4M.
+        if (quarters_ == 2 || quarters_ == -2) {
+            push({ 5, int8_t(quarters_ / 2) });
             quarters_ = 0;
         }
     }

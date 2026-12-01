@@ -112,8 +112,12 @@ int main() {
     for (unsigned i = 0; i < 1000; ++i) {
         cycle(decoder, true);
         expect(decoder, 5, 1);
+        expect(decoder, 5, 1);
+        empty(decoder);
         cycle(decoder, false);
         expect(decoder, 5, -1);
+        expect(decoder, 5, -1);
+        empty(decoder);
     }
 
     for (unsigned i = 0; i < 20; ++i) {
@@ -121,19 +125,54 @@ int main() {
         decoder.sample(0);
     }
 
-    empty(decoder); // Encoder bounce cancels; half-turn reversal also cancels.
+    empty(decoder); // Single-transition bounce cancels.
     decoder.sample(1u << 5);
     decoder.sample(3u << 5);
+    expect(decoder, 5, 1); // One detent forward, then one back.
     decoder.sample(1u << 5);
     decoder.sample(0);
+    expect(decoder, 5, -1);
     empty(decoder);
     decoder.sample(3u << 5); // Impossible jump resets partial accumulation.
     decoder.sample(0);
     empty(decoder);
     cycle(decoder, true);
     expect(decoder, 5, 1);
+    expect(decoder, 5, 1);
+    empty(decoder);
 
-    for (unsigned i = 0; i < 64; ++i)
+    // Two transitions produce exactly one event from any seeded phase.
+    const uint8_t phases[] = { 0, 1, 3, 2 };
+
+    for (unsigned start = 0; start < 4; ++start) {
+        for (int direction : { 1, -1 }) {
+            const unsigned next_phase = (start + direction + 4) % 4;
+            const unsigned end_phase = (start + 2 * direction + 4) % 4;
+
+            decoder.seed(phases[start] << 5);
+            decoder.sample(phases[next_phase] << 5);
+            decoder.sample(phases[start] << 5); // Bounce before the detent.
+            empty(decoder);
+            decoder.sample(phases[next_phase] << 5);
+            empty(decoder);
+            decoder.sample(phases[end_phase] << 5);
+            expect(decoder, 5, direction);
+            samples(decoder, phases[end_phase] << 5, 20);
+            empty(decoder);
+        }
+    }
+
+    decoder.seed(0);
+    decoder.sample(1u << 5);
+    decoder.sample(2u << 5); // Invalid jump must discard the partial step.
+    decoder.sample(0);
+    empty(decoder);
+    decoder.sample(1u << 5);
+    expect(decoder, 5, 1);
+    empty(decoder);
+    decoder.seed(0);
+
+    for (unsigned i = 0; i < 32; ++i)
         cycle(decoder, true);
 
     assert(decoder.overflow());
@@ -146,19 +185,26 @@ int main() {
     assert(!decoder.overflow());
 
     lacon::Button             button;
+    lacon::Button             next;
+    lacon::Button             previous;
     lacon::Group              group;
     portaos::ControlsKeyboard keyboard(group);
     Receiver                  receiver;
 
     assert(button.set_size(100, 40));
+    assert(next.set_size(100, 40) && previous.set_size(100, 40));
 
     for (auto code : { lacon::EventCode::Key, lacon::EventCode::Pressed, lacon::EventCode::Released, lacon::EventCode::Clicked, lacon::EventCode::PressLost })
         assert(button.add_event_handler<&Receiver::event>(code, &receiver));
 
-    assert(group.add(button) && group.focus(button) && keyboard.valid());
+    assert(group.add(button) && group.add(next) && group.add(previous));
+    assert(group.focus(button) && keyboard.valid());
     assert(keyboard.feed({ 4, 1 }));
     assert(receiver.down == 1 && receiver.up == 0 && receiver.click == 0);
     assert(keyboard.feed({ 5, 1 })); // Rotation while Select is held must not cancel it.
+    assert(group.focused() == &button);
+    assert(keyboard.feed({ 5, -1 }));
+    assert(group.focused() == &button);
     assert(keyboard.feed({ 0, 1 })); // Additional held key is ignored.
     assert(keyboard.feed({ 0, 0 }));
     assert(receiver.keys == 1 && receiver.lost == 0);
@@ -167,9 +213,14 @@ int main() {
     assert(keyboard.feed({ 4, 0 })); // Duplicate release cannot click twice.
     assert(receiver.up == 1 && receiver.click == 1);
     assert(keyboard.feed({ 5, 1 }));
-    assert(receiver.last == uint32_t(lacon::Key::Right));
+    assert(group.focused() == &next);
     assert(keyboard.feed({ 5, -1 }));
-    assert(receiver.last == uint32_t(lacon::Key::Left));
+    assert(group.focused() == &button);
+    assert(keyboard.feed({ 5, -1 }));
+    assert(group.focused() == &previous);
+    assert(keyboard.feed({ 5, 1 }));
+    assert(group.focused() == &button);
+    assert(receiver.keys == 1); // Navigation changes focus, not arrow-key events.
 
     const lacon::Key expected[] = { lacon::Key::Right, lacon::Key::Left, lacon::Key::Down, lacon::Key::Up };
 

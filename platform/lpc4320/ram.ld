@@ -52,3 +52,5 @@ ASSERT((__image_end / 512 + 1) * 512 <= LENGTH(IMAGE), "DFU payload exceeds SRAM
 ASSERT(__heap_end <= __stack_bottom, "SRAM1 data/bss/heap overlaps stack")
 ASSERT(__stack_top <= ORIGIN(RAM) + LENGTH(RAM), "SRAM1 overflow")
 ASSERT((__stack_top & 7) == 0, "MSP must be 8-byte aligned")
+
+ASSERT((__stack_bottom & 3) == 0 && (__stack_top & 3) == 0, "Stack paint requires word alignment")

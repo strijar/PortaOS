@@ -18,7 +18,7 @@ class ControlsKeyboard : public lacon::KeyboardInput {
             if (down_)
                 return true; // Preserve a held Select; no chord/rotate shortcuts yet.
 
-            const uint32_t key = uint32_t(event.value > 0 ? lacon::Key::Right : lacon::Key::Left);
+            const uint32_t key = uint32_t(event.value > 0 ? lacon::Key::Next : lacon::Key::Previous);
 
             return submit(key, true) && submit(key, false);
         }

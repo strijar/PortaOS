@@ -48,6 +48,11 @@ class InputScreen {
         number(*turn_, turns_);
     }
 
+    void memory(uint32_t heap, uint32_t stack) noexcept {
+        timing_line(*timing_, "Heap %lu B", heap, 0, 0);
+        timing_line(*detail_, "Stack %lu B", stack, 0, 0);
+    }
+
     void timing(uint32_t total_cycles, uint32_t flush_cycles, const RenderProfile &profile) noexcept {
         constexpr uint32_t scale = core_mhz * 1000;
         const uint32_t     other = total_cycles - flush_cycles - profile.software;
