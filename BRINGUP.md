@@ -1,5 +1,314 @@
 # PortaOS — сборка и проверка H4M
 
+## Аппаратное подтверждение M0 hello
+
+Владелец сообщил: «работает, стартует M4 link ok, код выхода 42.
+Повторно запускается». Это подтверждает восстановление ввода после перехода
+на RITIMER, запуск M0 hello, ответ отдельного M4, возврат и повторный запуск.
+Ранее подтверждено появление изображения после исправления I2C START.
+Точное число повторов и отдельный Rescan не сообщены; дополнительных
+замеров не запрашиваем. DSP/DMR ещё не реализованы.
+
+Зафиксирована последняя собранная пара: BIN 130208 B, ELF M0/M4
+186440/11732 B, hello.app 1512 B. Карта, команды и reference — ниже.
+В этой итерации обновлены только README.md, TODO.md, TODO_DMR.md и BRINGUP.md;
+код, Lacon и проверенные бинарники не менялись, сборка/прошивка не запускались.
+Временная LED-диагностика пока присутствует и выключает индикаторы после
+первого refresh; её удаление включено в следующую кодовую итерацию.
+Следующий шаг — загрузка реального M4 payload и start/stop для DMR.
+
+
+## Изображение работает; исправление ввода M0 через RITIMER
+
+Владелец подтвердил появление изображения после исправления I2C START;
+диагностические LEDs погасли. Кнопки и энкодер не реагировали.
+Показ изображения означает прохождение boot/clock checks, M0 CPUID/ping,
+инициализации LCD и первого refresh. Работа SD и hello этим ещё не подтверждена.
+
+Причина отсутствия периодического опроса найдена в исходниках: LPC43xx M0
+не имеет SysTick, а input.cpp продолжал настраивать регистры SysTick M4.
+Исправлено: RITIMER на 1 kHz, shared CCU branch core clock 200 MHz,
+IRQ11 M0 (вектор 0x6c), очистка RITINT в обработчике. TIMER0 остаётся
+свободным счётчиком времени. Частоты ядер и алгоритм Decoder не менялись.
+
+Reference:
+[Mayhem M0 hal_lld.c](../portapack-mayhem.strijar/firmware/chibios-portapack/os/hal/platforms/LPC43xx_M0/hal_lld.c)
+прямо указывает отсутствие SysTick и использует RIT;
+[M0 IRQ map](../portapack-mayhem.strijar/firmware/chibios-portapack/os/hal/platforms/LPC43xx_M0/lpc43xx_m0.h),
+[CCU](../hackrf/firmware/libopencm3/include/libopencm3/lpc43xx/ccu.h),
+[RIT registers](../hackrf/firmware/libopencm3/include/libopencm3/lpc43xx/ritimer.h).
+Apache-2.0 notice адаптированного RIT setup сохранён в input.cpp.
+
+Изменены `boards/h4m/input.cpp`, `platform/lpc4320/startup_m0.S`,
+`tools/check_dual_core.py`, README/TODO/BRINGUP/TODO_DMR. Lacon не менялся.
+C++ отформатирован по semantic-c-cpp-spacing. В check_dual_core добавлена
+проверка настоящего IRQ11 handler и отсутствия input handler в SysTick slot.
+На старом ELF проверка падала: `M0 input requires RITIMER; LPC43xx M0 has no SysTick`.
+После исправления ARM-сборка/векторы/PSP/импорты и host controls test проходят.
+Это не эмуляция аппаратных прерываний; подтверждение кнопок ожидается.
+
+Новый BIN **130208 B**, ELF M0/M4 **186440/11732 B**, hello.app **1512 B**.
+M0 Flash vectors/text/build-id/exidx/init/data-load:
+192/113492/36/8/4/88 B (+4 B alignment). M4 без изменений:
+320/2128/8/220 B vectors/text/exidx/ramfunc-load.
+RAM прежняя: AHB0 data/bss/heap/MSP 88/4128/16384/8192 B,
+ETB M4 bss/MSP 24/4096 B, mailbox 256 B; SRAM0 transition 220 B,
+SRAM1 временный boot stack 1024 B. Карта apps/ABI 2 прежняя.
+
+Сборка: `cmake --build build -j4`. Через прежнюю проверенную HackRF USB firmware
+в RAM вручную выполнить `hackrf_spiflash -i -w build/portaos.bin`.
+DFU-команда для USB firmware приведена ниже; PortaOS BIN не является DFU-файлом.
+Автоматической записи не было. Заменить `build/apps/hello.app` на SD:
+адреса экспорта ядра изменились. Следующий шаг — подтвердить кнопки/энкодер,
+Rescan, hello Slider и Exit 42. Диагностические LEDs пока сохранены на случай
+другой ошибки; новых измерений не добавлено.
+
+
+## Исправление порядка обычного START I2C
+
+Получен аппаратный код: USB/TX постоянно горят, RX по две вспышки.
+Это unexpected I2C STAT; RAM/startup/ROM clock checks уже пройдены.
+Само значение STAT пока не снято, поэтому ошибка ACK и другие статусы
+не различены на устройстве.
+
+В исходниках обнаружена гонка: при обычном START записывались STA, затем
+SIC. Если периферия уже завершила START, поздняя очистка SI пропускала
+состояние 0x08. Исправлен порядок обычного START: SIC → STA.
+Для repeated START сохранён STA → SIC, чтобы не продолжать прежнюю передачу.
+Это согласуется с локальными
+[Mayhem i2c_lld.c](../portapack-mayhem.strijar/firmware/chibios-portapack/os/hal/platforms/LPC43xx/i2c_lld.c)
+и [libopencm3 i2c.c](../hackrf/firmware/libopencm3/lib/lpc43xx/i2c.c).
+Целые драйверы не импортировались; добавлен небольшой общий для MMIO/теста
+helper порядка записей, без HAL или runtime overhead.
+
+Регрессия исполняет этот же helper с моделью периферии: обычный/repeated
+START при быстром и отложенном завершении. Команда до исправления:
+`c++ -std=c++17 -I . tools/test_i2c_start.cpp -o /tmp/portaos-test-i2c-start`
+и `/tmp/portaos-test-i2c-start` завершалась assertion на ожидаемом STAT.
+После исправления проходит. Это воспроизведение гонки, не эмуляция всей
+платы и не доказательство причины конкретного аппаратного STAT.
+Все 18 host-тестов и проверки ARM/ELF/PSP/импортов прошли.
+
+Изменены `platform/lpc4320/boot_m4.cpp`, новый `i2c_start.hpp`,
+`tools/test_i2c_start.cpp`, `tools/host-tests/CMakeLists.txt`, README/TODO/BRINGUP.
+C++: clang-format с конфигурацией semantic-c-cpp-spacing, затем semantic pass.
+Новые размеры совпали с предыдущими: BIN 130088 B, ELF M0/M4 186436/11732 B,
+hello.app 1512 B. Секции банков без изменений: M4 vectors/text/exidx/ramfunc
+320/2128/8/220 B, ETB bss/MSP 24/4096 B; M0 Flash text 113376 B,
+AHB0 data/bss/heap/MSP 88/4128/16384/8192 B. Остальная карта приведена ниже.
+
+Сборка: `cmake --build build -j4`. Путь DFU → проверенная HackRF USB firmware
+и ручная запись `hackrf_spiflash -i -w build/portaos.bin` прежние.
+Автоматической загрузки не было. Следующий шаг — проверить экран/LED на
+новом BIN; диагностические вспышки пока сохранены. Частоты/память/ядра
+не менялись, исправление чёрного экрана на устройстве пока не подтверждено.
+
+
+## Уточнение LED: USB горит, RX тусклый, TX выключен
+
+Владелец уточнил: USB загорается сразу и непрерывно, RX в полнакала,
+TX не горит. Это совместимо с кодом 3 (Si5351/I2C), а не доказательством
+остановки в RAM probe. Различие яркости не использовано как признак reset.
+Причина ещё не подтверждена; последовательность clock/core boot не меняли.
+
+В текущем BIN ошибки выдаются повторяющимися группами вспышек RX.
+USB горит постоянно. **Если TX также постоянно горит**, это уточнённый I2C код:
+
+| Вспышек RX между длинными паузами | Ошибка |
+|---|---|
+| 1 | timeout SI или STOP I2C |
+| 2 | неожиданный статус I2C, включая отсутствие ACK |
+| 3 | прочитанное значение регистра Si5351 отличается от записанного |
+| 4 | SYS_INIT Si5351 не завершился |
+| 5 | PLLA Si5351 не захватила частоту |
+
+Если TX выключен, коды общего boot: 1 — RAM probe вернул false,
+2 — ROM clocks, 3 — прочая ошибка clock_source, 4 — PLL/SPIFI,
+6 — M0 platform/ping, 7 — M0 LCD/GUI/runtime stop, 8 — исключение M4,
+9 — исключение M0. Ожидания вспышек не используют DWT/SysTick/TIMER0.
+Если вспышек нет — сообщить постоянное состояние всех трёх индикаторов.
+
+Следующий минимальный шаг — ручная запись и число вспышек RX вместе
+с состоянием TX. Команды сборки/DFU прежние (ниже); автоматически не загружали.
+Сборка и проверки ELF/векторов/PSP/импортов прошли; исправление на устройстве
+не заявлено. Диагностический код помечен DEBUG-boot-stage и пока сохранён
+до получения аппаратного признака.
+
+Изменены boot_trace.cpp/.hpp, startup.S, startup_m0.S, boot_m4.cpp,
+platform_m0.cpp, README.md, TODO.md, BRINGUP.md. Pinout и active-high
+повторно сверены с локальными Mayhem common/gpio.hpp и HackRF
+firmware/common/hackrf_core.h (ссылки ниже). Lacon не менялся.
+BIN 130088 B; ELF M0/M4 186436/11732 B; hello.app 1512 B.
+Flash M0: vectors/text/build-id/exidx/init/data-load =
+192/113376/36/8/4/88 B; M4: vectors/text/exidx/ramfunc-load =
+320/2128/8/220 B. RAM и резервы банков без изменений: AHB0
+88/4128/16384/8192 B data/bss/heap/MSP, ETB M4 bss/MSP 24/4096 B,
+mailbox 256 B; SRAM0 ramfunc 220 B, SRAM1 boot stack 1024 B.
+
+
+## Диагностика чёрного экрана после переноса на M0
+
+Владелец сообщил чёрный экран на первой двухъядерной сборке. Причина пока
+не установлена, успешные host/ELF проверки не воспроизводят этот симптом.
+Отладчика нет, только DFU. USB-проверка показала устройство в ROM DFU.
+Подготовлена временная индикация `DEBUG-boot-stage`; настройки частот и
+порядок запуска сохранены. Это диагностический образ, не подтверждённое исправление.
+
+Сборка: `cmake --build build -j4`. Ручная загрузка через проверенную USB firmware:
+
+```sh
+dfu-util --device 1fc9:000c --alt 0 --download /path/to/known-good-hackrf-one.dfu
+hackrf_spiflash -i -w build/portaos.bin
+```
+
+После штатного reset (без удержания DFU) сообщить, какие USB/RX/TX светятся
+постоянно. Смотреть именно три индикатора HackRF, не индикаторы питания.
+
+| Горят | Последний достигнутый этап |
+|---|---|
+| USB | вход M4; RAM probe/startup ещё не завершён |
+| RX | M4 runtime; проверка ROM clock tree |
+| USB + RX | настройка Si5351 через I2C |
+| TX | переход PLL/SPIFI из SRAM |
+| USB + TX | 200 MHz настроены; TIMER0/mailbox/запуск M0 |
+| RX + TX | M0 вошёл в reset handler; runtime/platform/ping ещё не завершены |
+| USB + RX + TX | M0 platform/ping прошли; LCD/GUI ещё не выведены |
+| Все погасли | первый refresh и включение backlight завершены, либо до трассы не дошли; нужен также факт изображения/краткого включения LEDs |
+
+TX LED — диагностический бит, RF TX не включается. Длительности не измеряем.
+Следующий шаг — получить этот аппаратный признак, затем проверять причину
+только в найденном участке. Метки удалить после локализации и исправления.
+Если изображение появится, заменить также `build/apps/hello.app` на SD:
+адреса экспорта ядра изменились из-за диагностики.
+
+Изменены `CMakeLists.txt`, `platform/lpc4320/{boot_trace.cpp,boot_trace.hpp,
+startup.S,startup_m0.S,boot_m4.cpp}`, `system/{main.cpp,sd_browser.cpp}`,
+README.md, TODO.md, BRINGUP.md. Lacon/Mayhem не менялись.
+Пины/active-high для pre-r6 проверены по
+[Mayhem gpio.hpp](../portapack-mayhem.strijar/firmware/common/gpio.hpp),
+[board.cpp](../portapack-mayhem.strijar/firmware/chibios-portapack/boards/PORTAPACK_APPLICATION/board.cpp)
+и [GPIO MMIO](../hackrf/firmware/libopencm3/include/libopencm3/lpc43xx/gpio.h).
+C++ оформлен по semantic-c-cpp-spacing (clang-format 17 + semantic pass).
+
+Диагностические ELF M0/M4: 186368/11684 B, общий BIN 129984 B,
+M4 raw BIN 2580 B, hello.app 1512 B. M0 Flash: vectors 192, text 113272,
+build-id 36, exidx 8, init 4, data load 88; M4: vectors 320, text 2032,
+exidx 8, SRAM load 220. RAM не выросла: AHB0 data/bss/heap/MSP
+88/4128/16384/8192 B; ETB M4 bss/MSP 24/4096 B, mailbox резерв 256 B;
+SRAM0 transition 220 B, SRAM1 boot stack 1024 B. Карта apps прежняя.
+Сборка, ELF/векторы/PSP/582 imports проходят. Дизассемблером проверено,
+что ранняя LED-функция не использует FPU, initialized RAM или runtime.
+Аппаратная проверка диагностического образа ожидается.
+
+
+## Проверка M0 / 200 MHz
+
+Новая схема реализована по прямому указанию владельца, разрешившему запуск
+M0 и разделение GUI/DSP. Номер ABI оставлен 2 без совместимости.
+**Аппаратная проверка ожидается.** Ниже этого раздела сохранена история
+M4/96 MHz; её CMake-переключатели, размеры и карты не описывают новую сборку.
+
+```sh
+export PATH=$HOME/toolchain/xpack-arm-none-eabi-gcc-15.2.1-1.1/bin:$PATH
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake \
+  -DCMAKE_C_FLAGS= -DCMAKE_CXX_FLAGS= -DCMAKE_ASM_FLAGS= \
+  -DPORTAOS_MEMORY_DIAGNOSTICS=OFF
+cmake --build build -j4
+```
+
+Копировать `build/apps/hello.app` (1512 B) на SD. Затем, если PortaOS уже
+работает из Flash, войти кнопками DFU/reset в ROM DFU и загрузить ранее
+проверенную HackRF USB firmware в RAM:
+
+```sh
+dfu-util --device 1fc9:000c --alt 0 --download /path/to/known-good-hackrf-one.dfu
+hackrf_spiflash -i -w build/portaos.bin
+```
+
+`-i` обходит известную проверку target compatibility установленного утилита;
+именно эту команду ранее подтвердил владелец. После записи перезапустить
+устройство штатно. `portaos.bin` нельзя подавать в dfu-util; новый собственный
+RAM/DFU-образ на этом этапе не собирается. Автоматической прошивки не было.
+
+Проверка без серии замеров: `SD M0 @200 MHz` → новый hello →
+`Hello M0 / 200 MHz`, `M4 link OK` → Slider → Exit → `APP returned 42` →
+Rescan → повторный hello. Заголовок браузера появляется после проверки
+CPUID M0, частотных регистров, TIMER0 и ping M4; hello повторяет CPU/ping.
+
+### Размещение и размеры
+
+| Область | Размещение и секции, байт |
+|---|---|
+| Flash `14000000..14004000` | M4 vectors 320, text 1840, exidx 8, RAM load 220; BIN 2388 |
+| Flash с `14004000` | M0 vectors 192, text 113100, build-id 36, exidx 8, init 4, data load 88; BIN 113432 |
+| SRAM0 `10000000` | M4 clock transition 220; после boot не вызывается |
+| SRAM1 `10089c00..1008a000` | временный boot MSP, 1024; после проверки AHB не используется |
+| AHB0 `20000000..20008000` | M0 data 88, bss 4128, heap 16384, MSP 8192; зазор 3976 |
+| AHB1 `20008000..2000c000` | M0 app: hello code 1428; data/bss 4/12 с `2000b000` |
+| ETB `2000c000..2000e000` | hello PSP 8192 |
+| ETB `2000e000..2000e100` | резерв mailbox 256, структура 28 |
+| ETB `2000e100..20010000` | M4 bss 24, MSP 4096 с `2000f000`; остальное резерв |
+
+Общий BIN 129816 B, включая padding boot-резерва до 16 KiB.
+ELF M0/M4: 186288/11588 B; ELF hello 41904 B; hello.app 1512 B.
+Номинальные частоты: оба ядра 200 MHz, SPIFI 100 MHz, APB1/I2C source
+IRC 12 MHz, I2C 100 kHz; SD сохраняет собственный IRC-профиль 400 kHz.
+TIMER0 свободно считает ticks core clock вместо недоступного на M0 DWT.
+Режимы LCD/input пересчитаны на 200 MHz; полный framebuffer не добавлен.
+
+### Проверки и ограничения
+
+Пройдены 17 host-тестов, тест сборки двух BIN, прежние DFU/XIP тесты,
+проверки Thumb-1 soft-float M0 / v7E-M M4, секций, PSP bridge,
+импортов и неверного build-id. Linker ASSERT ограничивает Flash и банки.
+Переключение PLL/SPIFI и literal pool находятся в SRAM, вызовов Flash нет.
+Только M4 выполняет ранний destructive RAM probe до запуска M0.
+M4 ждёт IRQ1 от M0 TXEV с PRIMASK; запрос и ответ имеют sequence и barriers,
+таймаут на M0 — 10 ms. M4 не вызывает GUI и не хранит указателей app.
+
+Нет DSP payload/start/stop, аудио, RF RX/TX, универсального IPC или RTOS.
+Hello использует только ping; не выдаём этот этап за готовую DMR платформу.
+GUI пока целиком XIP; прежние замеры скорости M4 к M0 не относятся.
+Ошибка раннего boot пока даёт остановку без LCD: M4 `portaos_status`
+`e201` — ROM clock mismatch, `e202` — Si5351/I2C, `e203` — PLL/SPIFI;
+M0 `e001` — platform/handshake. Регистровые проверки не заменяют проверки
+питания/частот/устойчивости на реальном pre-r6; r9/PRALINE не поддержаны.
+
+### Изменённые исходники и reference
+
+- Сборка: `CMakeLists.txt`, `cmake/arm-none-eabi.cmake`; упаковка и проверки
+  `tools/combine_cores.py`, `check_dual_core.py`, `check_app_call.py`,
+  `test_combine_cores.py`.
+- M0: `platform/lpc4320/startup_m0.S`, `app_call_m0.S`, `platform_m0.cpp`,
+  `m0.ld`, `platform.hpp`; M4: `boot_m4.cpp`, `clock_200.cpp`, `m4.ld`;
+  общий `core_link.hpp`. Прежний startup.S используется только M4.
+- GUI/input: `system/main.cpp`, `sd_browser.cpp`, `sd_browser_view.hpp`,
+  `app_abi.hpp`, `boards/h4m/input.cpp`, `lcd.cpp`.
+- App: `storage/app_image.cpp`, `apps/hello/main.cpp`, `build.py`, `app.ld.in`,
+  `tools/app_pack.py`, `check_app_exports.py`, `test_app.py`,
+  `test_app_reader.cpp`, `test_app_load.cpp`, `test_app_load.py`.
+- Документы: README.md, TODO.md, TODO_DMR.md, BRINGUP.md.
+  Изменения runtime.cpp/test_memory.cpp/test_sd_browser.cpp относятся к предыдущей
+  диагностике памяти и сохранены. Lacon и Mayhem не менялись, коммитов нет.
+
+Аппаратные решения проверены по локальным Mayhem `fd78b3b`:
+[clock profile](../portapack-mayhem.strijar/firmware/application/portapack.cpp),
+[Si5351](../portapack-mayhem.strijar/firmware/application/clock_manager.cpp),
+[register fields](../portapack-mayhem.strijar/firmware/application/hw/si5351.hpp),
+[board/remap/SPIFI/pins](../portapack-mayhem.strijar/firmware/chibios-portapack/boards/PORTAPACK_APPLICATION/board.cpp),
+[TXEV](../portapack-mayhem.strijar/firmware/common/lpc43xx_cpp.hpp),
+[GPIO mapping](../portapack-mayhem.strijar/firmware/common/gpio.hpp),
+[CCU](../hackrf/firmware/libopencm3/include/libopencm3/lpc43xx/ccu.h),
+[CGU](../hackrf/firmware/libopencm3/include/libopencm3/lpc43xx/cgu.h),
+[I2C](../hackrf/firmware/libopencm3/include/libopencm3/lpc43xx/i2c.h),
+[TIMER](../hackrf/firmware/libopencm3/include/libopencm3/lpc43xx/timer.h).
+Notices GPL/Apache сохранены в новых исходниках. Для форматирования использован
+semantic-c-cpp-spacing: clang-format 17 с конфигурацией skill (18 отсутствует),
+затем semantic blank-line pass.
+
+## История предыдущей платформы M4 / 96 MHz
+
+
 Актуально на 1 декабря 2026. Lacon закреплён gitlink на **2aea2b8**;
 незакоммиченных изменений библиотеки нет. M0/M1/M2 RAM завершены, текущий этап — M3 (SD/FAT read-only).
 Владелец подтвердил изображение двух статичных тестов M1, работу входов и
@@ -15,7 +324,7 @@ CPLD проект не программирует.
 
 ## Текущая сборка и запись: M3 AHB data
 
-Единственный образ — **build/portaos.bin**, 101984 B: обычный SD-браузер
+Единственный образ — **build/portaos.bin**, 102456 B: SD-браузер с диагностикой памяти M3
 с горячим кодом в SRAM0 и данными/heap/стеком в AHB0.
 Выходные имена: portaos.elf, portaos.bin, portaos.map и portaos.ld.
 Внутренний CMake target portaos_sd_xip сохранён; аппаратная логика не менялась.
@@ -24,12 +333,13 @@ AHB_DATA=ON. Владелец подтвердил SD-браузер в этой
 
 ```sh
 export PATH=$HOME/toolchain/xpack-arm-none-eabi-gcc-15.2.1-1.1/bin:$PATH
-cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake -DPORTAOS_SD_BROWSER=ON -DPORTAOS_MEMORY_DIAGNOSTICS=OFF -DPORTAOS_XIP_CACHE_DIAGNOSTICS=OFF -DPORTAOS_XIP_AHB_DATA=ON
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake -DPORTAOS_SD_BROWSER=ON -DPORTAOS_MEMORY_DIAGNOSTICS=ON -DPORTAOS_XIP_CACHE_DIAGNOSTICS=OFF -DPORTAOS_XIP_AHB_DATA=ON
 cmake --build build -j4
 # Войти в ROM DFU и временно запустить проверенный HackRF USB firmware:
 dfu-util --device 1fc9:000c --alt 0 --download /path/to/known-good-hackrf-one.dfu
 # Без промежуточного reset; исходный backup должен быть сохранён:
-hackrf_spiflash -w build/portaos.bin
+# Для целевого pre-r6 HackRF One: -i пропускает проверку HackRF firmware compatibility.
+hackrf_spiflash -i -w build/portaos.bin
 portaos_image_bytes=$(wc -c < build/portaos.bin)
 portaos_read_bytes=$(( (portaos_image_bytes + 255) / 256 * 256 ))
 hackrf_spiflash -a 0 -l "$portaos_read_bytes" -r portaos-readback.bin &&
@@ -51,6 +361,82 @@ hackrf_spiflash -w hackrf-before-portaos.bin
 hackrf_spiflash -a 0 -l 1048576 -r hackrf-restored-readback.bin &&
     cmp hackrf-before-portaos.bin hackrf-restored-readback.bin
 ```
+
+## Измерение памяти M3 ABI 3
+
+В текущем build/ включён `PORTAOS_MEMORY_DIAGNOSTICS=ON`. Вместе с ядром
+пересобран `build/apps/hello.app` (1392 B); его нужно заменить на SD:
+приложение от другой сборки будет отклонено. Flash загружает владелец
+по командам выше. XIP BIN нельзя подавать непосредственно в ROM DFU.
+
+Сценарий аппаратной проверки:
+
+1. После reset открыть несколько папок, прокрутить список и выполнить Rescan.
+2. Запустить hello.app, менять Slider Up/Down, переключать фокус энкодером,
+   затем выбрать Exit. Ожидается `APP returned 42` и три строки памяти.
+3. Записать Heap peak, MSP used и PSP used/reserve. Повторить запуск/выход
+   и Rescan несколько раз, сообщить показания и сценарий нагрузки.
+
+Heap peak — наибольшая граница `_sbrk` с момента reset, включая браузер,
+приложение и вывод диагностики; это общий heap ядра, а не живые аллокации
+или отдельный heap приложения. После free значение не обязано уменьшаться.
+MSP used — наибольшая обнаруженная затёртая область рабочего стека ядра
+с startup, включая IRQ и 144 B сохранения контекста при вызове приложения.
+Временный boot stack SRAM1 в это значение не входит.
+PSP — затёртая область стека последнего нормально вернувшегося приложения
+и полный резерв из проверенного заголовка (для hello 8192 B).
+Перед каждым запуском весь разрешённый PSP заполняется 0xa5a5a5a5,
+после возврата измеряется с MSP; сегменты образа не пересекаются со стеком.
+
+Watermark оценивает записанную область, а не доказывает максимальную глубину:
+незаписанные frame slots, совпавшие с шаблоном данные и lazy FP frames могут
+занизить оценку. Это не защита от переполнения. При сбое/невозврате приложения
+PSP на экране не появится. Резервы 16 KiB heap, 8 KiB MSP и 8 KiB PSP hello
+не уменьшены. Один замер не устанавливает максимумы для всех сценариев.
+
+Строки выводятся в существующих виджетах браузера после возврата; одинаковый
+текст повторно не выделяется и не перерисовывается. Heap/MSP продолжают
+обновляться до следующего запроса браузера; PSP относится к последнему запуску.
+Rescan убирает результат. Lacon и ABI не изменены.
+
+Программно проверены MEMORY_DIAGNOSTICS ON/OFF, 17 host-тестов,
+3 DFU и 3 XIP теста, ELF/startup/linker, bridge и 582 импорта hello.
+В memory-тест добавлены пустой, частично/полностью затёртый и повторно
+заполненный PSP; в GUI — строки результата и отсутствие повторной аллокации.
+Владелец подтвердил первый аппаратный замер: **Heap peak 7408 B,
+MSP used 3612 B, PSP 2824/8192 B**. Сценарий и число повторений
+не уточнены. До резервов остаётся соответственно 8976, 4580 и 5368 B;
+это арифметическая разница, не гарантированный запас для любой нагрузки.
+После предложенных повторных циклов hello/Slider/Exit/Rescan владелец
+подтвердил, что все три показания остались прежними. Точное число циклов
+не сообщено. Это подтверждает стабильность показаний в выполненной проверке;
+неизменный `_sbrk` peak сам по себе не доказывает отсутствие утечек.
+Следующий шаг — оценить резервы с учётом этих результатов; пока они прежние.
+
+У установленного hackrf_spiflash проверка совместимости отвергла образ:
+`Checking target device compatibility / Compatibility test failed.`
+После добавления поддерживаемого `-i` владелец сообщил об успехе.
+Команда выше уточнена для целевого pre-r6; успешный readback отдельно
+не подтверждён. Проверка -i не заменяет проверку выбранного устройства.
+
+Диагностический ELF/BIN: **182384 / 102456 B**; hello ELF/.app: **37572 / 1392 B**.
+Flash: vectors/text/build-id/exidx/init = 320/92572/36/8/4 B и 4 B padding;
+SRAM0 ramfunc = 9416 B (также хранится во Flash); AHB0 data/bss/heap/stack =
+96/4184/16384/8192 B, всего 28856 B, промежуток heap–stack 3912 B.
+SRAM1 после startup, AHB1 и ETB остаются для приложения.
+Обычная сборка OFF: ELF/BIN 181684/101984 B; её прежние резервы сохранены.
+Вернуть OFF можно теми же командами сборки с `-DPORTAOS_MEMORY_DIAGNOSTICS=OFF`;
+при этом также заменить hello.app.
+
+Локальные reference и проверенные границы:
+
+- [Mayhem ChibiOS ARMCMx](../portapack-mayhem.strijar/firmware/chibios/os/ports/GCC/ARMCMx/chcore_v7m.c): PSP и FP context.
+- [Startup](platform/lpc4320/startup.S): заполнение MSP после проверки AHB.
+- [Linker](platform/lpc4320/xip.ld): банки, рабочий/boot stack и ASSERT.
+- [App bridge](platform/lpc4320/app_call.S): сохранение контекста и возврат на MSP.
+- [Validator](storage/app_image.cpp): выравнивание, диапазон и непересечение PSP.
+- [Lacon Object](lacon/src/core/object.cpp) и [Label](lacon/src/widgets/label.cpp):
+  удаление дерева и копирование текста в общем heap.
 
 ## Прямой C++ API приложения: hello.app, ABI 3
 

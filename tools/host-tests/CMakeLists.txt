@@ -113,3 +113,8 @@ target_include_directories(test_app_gui PRIVATE ../..)
 target_link_libraries(test_app_gui PRIVATE lacon_extra)
 target_compile_options(test_app_gui PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
 add_test(NAME app_gui COMMAND test_app_gui)
+
+add_executable(test_i2c_start ../test_i2c_start.cpp)
+target_include_directories(test_i2c_start PRIVATE ../..)
+target_compile_options(test_i2c_start PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
+add_test(NAME i2c_start COMMAND test_i2c_start)

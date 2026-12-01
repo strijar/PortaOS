@@ -6,6 +6,7 @@
 #include "boards/h4m/sd.hpp"
 #include "boards/h4m/lcd.hpp"
 #include "platform/lpc4320/platform.hpp"
+#include "platform/lpc4320/boot_trace.hpp"
 #include "storage/fat.hpp"
 #include "storage/app_load.hpp"
 #include "app_abi.hpp"
@@ -14,10 +15,17 @@
 #include "display/display.hpp"
 #include <memory>
 
-extern "C" char          __ramfunc_end[];
+extern "C" char          __app_code_start[];
 extern "C" const uint8_t __kernel_build_id[];
 
 namespace {
+
+#if PORTAOS_MEMORY_DIAGNOSTICS
+
+uint32_t app_stack_used = 0, app_stack_capacity = 0;
+bool     memory_result = false;
+
+#endif
 
 void check(bool value) {
     if (!value)
@@ -85,14 +93,14 @@ const char *load_app(const portaos::Fat::Entry &file, char (&message)[32], lacon
         return reinterpret_cast<uint8_t *>(address);
     };
 
-    const auto result = portaos::app::load(volume, file, reinterpret_cast<uintptr_t>(__ramfunc_end), map, nullptr, image, __kernel_build_id);
+    const auto result = portaos::app::load(volume, file, reinterpret_cast<uintptr_t>(__app_code_start), map, nullptr, image, __kernel_build_id);
 
-    // ABI 3 permits execution only after both CRC passes and RAM readback.
+    // ABI 2 permits execution only after both CRC passes and RAM readback.
 
     switch (result) {
         case portaos::app::Error::None: {
             portaos::AppGui             gui(root, display, app_pump);
-            const portaos::app::Context context { portaos::app::Abi, sizeof(portaos::app::Context), image.stack_begin, image.stack_end, &gui.api() };
+            const portaos::app::Context context { portaos::app::Abi, sizeof(portaos::app::Context), image.stack_begin, image.stack_end, &gui.api(), portaos::m4_ping };
             uint32_t                    control, ipsr, psp, msp, mask;
 
             if (!gui.valid())
@@ -101,8 +109,12 @@ const char *load_app(const portaos::Fat::Entry &file, char (&message)[32], lacon
             asm volatile("mrs %0, control\n mrs %1, ipsr\n mrs %2, psp\n mrs %3, msp\n mrs %4, primask"
                          : "=r"(control), "=r"(ipsr), "=r"(psp), "=r"(msp), "=r"(mask));
 
-            if ((control & 3) || ipsr || (portaos::reg(0xe000ef34) & 1))
+            if ((control & 3) || ipsr)
                 return "APP invalid context";
+
+#if PORTAOS_MEMORY_DIAGNOSTICS
+            portaos::stack_paint(reinterpret_cast<uint32_t *>(image.stack_begin), reinterpret_cast<uint32_t *>(image.stack_end));
+#endif
 
             portaos::controls::discard();
 
@@ -116,6 +128,12 @@ const char *load_app(const portaos::Fat::Entry &file, char (&message)[32], lacon
 
             if (returned_control != control || returned_psp != psp || returned_msp != msp || returned_mask != mask)
                 return "APP context mismatch";
+
+#if PORTAOS_MEMORY_DIAGNOSTICS
+            app_stack_used = portaos::stack_used(reinterpret_cast<const uint32_t *>(image.stack_begin), reinterpret_cast<const uint32_t *>(image.stack_end));
+            app_stack_capacity = image.stack_end - image.stack_begin;
+            memory_result = true;
+#endif
 
             std::snprintf(message, sizeof(message), "APP returned %ld", static_cast<long>(code));
             return message;
@@ -158,9 +176,18 @@ const char *load_app(const portaos::Fat::Entry &file, char (&message)[32], lacon
 void service(Browser &browser, lacon::Object &root, lacon::Group &group, portaos::ControlsKeyboard &keyboard, lacon::Display &display) {
     portaos::Fat::Entry file;
 
+#if PORTAOS_MEMORY_DIAGNOSTICS
+    if (browser->requested())
+        memory_result = false;
+#endif
+
     if (browser->take_app(file)) {
         if (portaos::controls::overflow())
             portaos::stop(0xe006);
+
+#if PORTAOS_MEMORY_DIAGNOSTICS
+        memory_result = false;
+#endif
 
         browser.reset();
 
@@ -202,6 +229,7 @@ void service(Browser &browser, lacon::Object &root, lacon::Group &group, portaos
 
     check(display.refresh());
     portaos::lcd::backlight(true);
+    portaos_boot_trace(0);
     scan(*browser);
     check(display.refresh());
     portaos::controls::start();
@@ -218,6 +246,11 @@ void service(Browser &browser, lacon::Object &root, lacon::Group &group, portaos
             portaos::stop(0xe006);
 
         service(browser, root, group, keyboard, display);
+
+#if PORTAOS_MEMORY_DIAGNOSTICS
+        if (memory_result)
+            browser->memory(portaos::heap_peak_bytes(), portaos::stack_used_bytes(), app_stack_used, app_stack_capacity);
+#endif
 
         check(display.refresh());
         asm volatile("wfi");

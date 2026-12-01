@@ -6,7 +6,7 @@
 #include <new>
 
 using Init = void (*)();
-extern "C" Init __init_array_start[], __init_array_end[], __fini_array_start[], __fini_array_end[];
+extern "C" Init   __init_array_start[], __init_array_end[], __fini_array_start[], __fini_array_end[];
 
 namespace {
 
@@ -69,9 +69,9 @@ bool show(const portaos::app::Gui &gui) {
     state.slider = slider;
     slider->set_range(0, 9);
 
-    if (!caption || !title->set_position(8, 8) || !title->set_size(224, 24) || !title->set_text("Hello Lacon") ||
+    if (!caption || !title->set_position(8, 8) || !title->set_size(224, 24) || !title->set_text("Hello M0 / 200 MHz") ||
         !title->add_style(*styles.title) || !hint->set_position(8, 40) || !hint->set_size(224, 36) ||
-        !hint->set_text("Encoder: focus\nUp/Down: slider") || !hint->add_style(*styles.small) ||
+        !hint->set_text("M4 link OK\nUp/Down: slider") || !hint->add_style(*styles.small) ||
         !value->set_position(8, 84) || !value->set_size(224, 24) || !value->set_text("Value: 0") ||
         !slider->set_position(12, 124) || !slider->set_size(216, 24) || !slider->add_style(*styles.row) ||
         !slider->add_style(*styles.focus, { lacon::Part::Main, lacon::State::Focused }) ||
@@ -119,11 +119,10 @@ extern "C" int32_t app_entry(const portaos::app::Context *context) {
         (*p)();
 
     {
-        Local          local;
-        volatile float a = 1.5f, b = 2.0f;
-        volatile float product = a * b;
+        Local local;
 
-        if (product != 3.0f)
+        if (((*reinterpret_cast<volatile uint32_t *>(0xe000ed00) >> 4) & 0xfff) != 0xc20 ||
+            !context->m4_ping || !context->m4_ping(0x48454c4f))
             return -4;
     }
 

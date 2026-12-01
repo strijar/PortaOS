@@ -11,9 +11,9 @@ class Style;
 
 namespace portaos::app {
 
-// ABI 3: same-build C++ objects, M4 AAPCS hard-float, privileged entry on PSP.
+// ABI 2: same-build C++ objects, M0 AAPCS soft-float, privileged entry on PSP.
 
-constexpr uint32_t Abi = 3, MinimumStack = 2048;
+constexpr uint32_t Abi = 2, MinimumStack = 2048;
 
 struct Styles {
     const lacon::Style *screen, *title, *small, *button, *focus, *pressed, *row;
@@ -30,16 +30,17 @@ struct Gui {
     lacon::Group  *group;
     const Styles  *styles;
     void          *cookie;
-    bool (*pump)(void *);
-    void (*close)(void *);
+    bool           (*pump)(void *);
+    void           (*close)(void *);
 };
 
 struct Context {
     uint32_t   abi, size, stack_begin, stack_end;
     const Gui *gui;
+    bool       (*m4_ping)(uint32_t);
 };
 
-static_assert(sizeof(Context) == 16 + sizeof(void *));
+static_assert(sizeof(Context) == 16 + 2 * sizeof(void *));
 
 // Declare after objects borrowed by widgets: cleanup then precedes their death.
 
@@ -60,7 +61,7 @@ class GuiScope {
     const Gui &gui_;
 };
 
-// App preserves CONTROL/MSP/VTOR, clock/IRQ/FPU configuration. No app pointers
+// App preserves CONTROL/MSP, clock/IRQ configuration. No app pointers
 // may survive return. Faults are fatal; this is not an isolation boundary.
 
 extern "C" int32_t portaos_app_call(uint32_t entry, uint32_t stack_top, const Context *context) noexcept;

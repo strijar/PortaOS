@@ -34,7 +34,7 @@ for name in ('Label', 'Image', 'Dropdown', 'Textarea', 'Keyboard', 'Table', 'Spi
              'Switch', 'Slider', 'Button', 'Spectrum', 'Waterfall'):
     assert f'_ZN5lacon{len(name)}{name}C1EPNS_6ObjectE' in names, name
 
-hot = ks['__ramfunc_end'][0]
+hot = ks['__app_code_start'][0]
 identity = kernel.build_id()
 command = [str(args.validator.resolve()), str(args.image), hex(hot)]
 assert subprocess.run(command + [identity.hex()]).returncode == 0

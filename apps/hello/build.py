@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the freestanding ABI-3 hello app against the current firmware layout."""
+"""Build the freestanding ABI-2 M0 hello app against the current firmware layout."""
 
 import argparse
 import json
@@ -26,18 +26,18 @@ def run(*command):
 
 hot = firmware_hot_end(args.firmware, tool('nm'))
 build_id = Elf(args.firmware).build_id()
-exports = ROOT / 'build/kernel-symbols.S'
-export(args.firmware, archive_symbols(tool('nm'), [ROOT / 'build/lacon/liblacon.a', ROOT / 'build/lacon/liblacon_extra.a']), exports)
-run(tool('gcc'), '-mcpu=cortex-m4', '-mthumb', '-mfpu=fpv4-sp-d16', '-mfloat-abi=hard', '-c', exports, '-o', exports.with_suffix('.o'))
-out = ROOT / 'build/apps/hello'
+exports = args.firmware.parent / 'kernel-symbols.S'
+export(args.firmware, archive_symbols(tool('nm'), [args.firmware.parent / 'lacon/liblacon.a', args.firmware.parent / 'lacon/liblacon_extra.a']), exports)
+run(tool('gcc'), '-mcpu=cortex-m0', '-mthumb', '-mfloat-abi=soft', '-c', exports, '-o', exports.with_suffix('.o'))
+out = args.firmware.parent / 'apps/hello'
 out.mkdir(parents=True, exist_ok=True)
 script = (Path(__file__).parent / 'app.ld.in').read_text().replace('@HOT_END@', hex(hot))
 (out / 'app.ld').write_text(script)
 
 # This tiny app uses no allocation, exceptions, polymorphism or library startup.
 
-run(tool('g++'), '-std=c++17', '-mcpu=cortex-m4', '-mthumb', '-mfpu=fpv4-sp-d16',
-    '-mfloat-abi=hard', '-Os', '-ffreestanding', '-fno-exceptions', '-fno-rtti',
+run(tool('g++'), '-std=c++17', '-mcpu=cortex-m0', '-mthumb',
+    '-mfloat-abi=soft', '-Os', '-ffreestanding', '-fno-exceptions', '-fno-rtti',
     '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-ffunction-sections',
     '-fdata-sections', '-DLACON_USE_FREETYPE=0', '-DLACON_USE_PNG=0', '-I', ROOT / 'lacon/src', '-I', ROOT / 'lacon/extra', '-Wall', '-Wextra', '-Wpedantic', '-nostdlib', '-I', ROOT,
     ROOT / 'apps/hello/main.cpp', '-T', out / 'app.ld', exports.with_suffix('.o'),
@@ -56,7 +56,7 @@ run(tool('objcopy'), '-O', 'binary', '--only-section=.data', out / 'hello.elf', 
 manifest = dict(entry=symbols['app_entry'] | 1,
                 stack_begin=symbols['__app_stack_begin'], stack_end=symbols['__app_stack_end'],
                 segments=[dict(file='code.bin', address=hot, memory_size=(out / 'code.bin').stat().st_size, flags=1),
-                          dict(file='data.bin', address=0x10080000, memory_size=symbols['__app_data_end'] - 0x10080000)])
+                          dict(file='data.bin', address=0x2000b000, memory_size=symbols['__app_data_end'] - 0x2000b000)])
 
 (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
 candidate = out / 'candidate.app'
@@ -67,8 +67,8 @@ run(args.validator.resolve(), candidate, hex(hot), build_id.hex())
 
 run(sys.executable, ROOT / 'tools/check_app_exports.py', '--firmware', args.firmware,
     '--imports', exports.with_suffix('.o'), '--app', out / 'hello.elf', '--image', candidate,
-    '--validator', args.validator, '--nm', tool('nm'), '--archive', ROOT / 'build/lacon/liblacon.a',
-    '--archive', ROOT / 'build/lacon/liblacon_extra.a')
+    '--validator', args.validator, '--nm', tool('nm'), '--archive', args.firmware.parent / 'lacon/liblacon.a',
+    '--archive', args.firmware.parent / 'lacon/liblacon_extra.a')
 candidate.replace(out.parent / 'hello.app')
 run(tool('size'), '-A', out / 'hello.elf')
 print(f'{out.parent / "hello.app"}: {(out.parent / "hello.app").stat().st_size} bytes, expected result 42')

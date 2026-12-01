@@ -33,6 +33,8 @@ Reset_Handler:
     ldr r0, =__stack_top
 #endif
     msr msp, r0
+    movs r0, #1
+    bl portaos_boot_trace
     /* Hold M0APP reset; never write a zero to its RESET_CTRL1 bit. */
     ldr r0, =0x40053104
     mov r1, #0x01000000
@@ -65,7 +67,7 @@ Reset_Handler:
     mov r0, sp
     bl portaos_ram_probe
     cmp r0, #0
-    beq Early_Fault_Handler
+    beq Ram_Probe_Failed
 #endif
 .global __kernel_data_init
 __kernel_data_init:
@@ -130,6 +132,10 @@ __kernel_stack_ready:
 .thumb_func
 Fault_Handler:
     cpsid i
+    ldr r0, =__boot_stack_top
+    msr msp, r0
+    movs r0, #8
+    bl portaos_boot_error
 #if PORTAOS_XIP_AHB_DATA
     /* Exception during the early probe must not write unvalidated AHB bss. */
     mrs r0, msp
@@ -158,3 +164,12 @@ Early_Fault_Handler:
     b 10b
 .size Early_Fault_Handler, .-Early_Fault_Handler
 #endif
+
+/* DEBUG-boot-stage: RAM probe returned false; keep its result in SRAM1. */
+.section .text.Ram_Probe_Failed,"ax",%progbits
+.type Ram_Probe_Failed,%function
+.thumb_func
+Ram_Probe_Failed:
+    movs r0, #1
+    bl portaos_boot_error
+.size Ram_Probe_Failed, .-Ram_Probe_Failed

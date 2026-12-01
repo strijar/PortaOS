@@ -51,7 +51,7 @@ bool sector(void *context, uint32_t sector, uint8_t *out) {
 
 uint8_t *map(void *context, uint32_t address, uint32_t size) {
     auto          &f = *static_cast<Fixture *>(context);
-    const uint32_t addresses[] = { 0x100020d8, 0x20008000, 0x2000c000 };
+    const uint32_t addresses[] = { 0x20008000, 0x2000a000, 0x2000c000 };
 
     ++f.maps;
     if (!f.loading) {
@@ -125,7 +125,7 @@ int main(int argc, char **argv) {
             assert(volume.mount());
 
             const uint8_t different_build[20] { 1 };
-            const auto    result = portaos::app::load(volume, entry, 0x100020d8, map, &f, image, mode == 7 ? different_build : nullptr);
+            const auto    result = portaos::app::load(volume, entry, 0x20008000, map, &f, image, mode == 7 ? different_build : nullptr);
             using Error = portaos::app::Error;
             const Error expected[] = { Error::None, Error::Changed, Error::Checksum, Error::Io, Error::Io, Error::Range, Error::Checksum, Error::Layout };
 

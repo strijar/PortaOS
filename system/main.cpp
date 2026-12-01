@@ -1,5 +1,6 @@
 #include "boards/h4m/lcd.hpp"
 #include "platform/lpc4320/platform.hpp"
+#include "platform/lpc4320/boot_trace.hpp"
 
 #if PORTAOS_INPUT
 #include "input_test.hpp"
@@ -27,7 +28,7 @@ class LcdOutput : public lacon::DisplayOutput {
             uint32_t(area.x2 - origin.x) >= buffer.width() || uint32_t(area.y2 - origin.y) >= buffer.height())
             return false;
 
-#if PORTAOS_INPUT
+#if PORTAOS_INPUT && !PORTAOS_M0
         const uint32_t start = portaos::cycle_count();
 #endif
 
@@ -39,7 +40,7 @@ class LcdOutput : public lacon::DisplayOutput {
             portaos::lcd::pixels(source, size_t(area.width()));
         }
 
-#if PORTAOS_INPUT
+#if PORTAOS_INPUT && !PORTAOS_M0
         lcd_flush_cycles += portaos::cycle_count() - start;
 #endif
 
@@ -100,6 +101,7 @@ extern "C" int app_main() {
     if (!portaos::platform_init())
         portaos::stop(0xe001);
 
+    portaos_boot_trace(7);
     portaos_status = 2;
 
     if (!portaos::lcd::init())

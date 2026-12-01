@@ -15,6 +15,20 @@ extern "C" uint32_t __stack_bottom[], __stack_top[];
 
 namespace portaos {
 
+void stack_paint(uint32_t *begin, uint32_t *end) noexcept {
+    for (volatile uint32_t *p = begin; p != end; ++p)
+        *p = 0xa5a5a5a5u;
+}
+
+uint32_t stack_used(const uint32_t *begin, const uint32_t *end) noexcept {
+    const volatile uint32_t *p = begin;
+
+    while (p != end && *p == 0xa5a5a5a5u)
+        ++p;
+
+    return (end - p) * sizeof(uint32_t);
+}
+
 uint32_t heap_peak_bytes() noexcept {
     return heap_peak;
 }

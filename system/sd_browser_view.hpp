@@ -34,7 +34,7 @@ class SdBrowserView {
         std::strcpy(path_, "/");
         request_ = rescan_ = true;
 
-        title_ = label(root, "SD card", 8, 8, 224, 22, &theme::title);
+        title_ = label(root, "SD M0 @200 MHz", 8, 8, 224, 22, &theme::title);
         path_label_ = label(root, "/", 8, 34, 224, 18, &theme::small);
 
         list_ = new (std::nothrow) lacon::Button(&root);
@@ -103,6 +103,25 @@ class SdBrowserView {
         count_ = 0;
         draw();
         check(rows_[0]->set_text(text));
+    }
+
+    void memory(uint32_t heap, uint32_t msp, uint32_t psp, uint32_t capacity) {
+        char text[32];
+
+        std::snprintf(text, sizeof(text), "Heap peak %lu B", static_cast<unsigned long>(heap));
+
+        if (std::strcmp(rows_[1]->text(), text))
+            check(rows_[1]->set_text(text));
+
+        std::snprintf(text, sizeof(text), "MSP used %lu B", static_cast<unsigned long>(msp));
+
+        if (std::strcmp(rows_[2]->text(), text))
+            check(rows_[2]->set_text(text));
+
+        std::snprintf(text, sizeof(text), "PSP %lu/%lu B", static_cast<unsigned long>(psp), static_cast<unsigned long>(capacity));
+
+        if (std::strcmp(rows_[3]->text(), text))
+            check(rows_[3]->set_text(text));
     }
 
   private:

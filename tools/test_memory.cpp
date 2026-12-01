@@ -30,6 +30,20 @@ namespace portaos {
 }
 
 int main() {
+    uint32_t app_stack[16];
+
+    portaos::stack_paint(app_stack, app_stack + 16);
+    assert(portaos::stack_used(app_stack, app_stack + 16) == 0);
+    app_stack[15] = 0;
+    assert(portaos::stack_used(app_stack, app_stack + 16) == 4);
+    app_stack[3] = 0;
+    assert(portaos::stack_used(app_stack, app_stack + 16) == 52);
+    app_stack[0] = 0;
+    assert(portaos::stack_used(app_stack, app_stack + 16) == sizeof(app_stack));
+    portaos::stack_paint(app_stack, app_stack + 16);
+    assert(portaos::stack_used(app_stack, app_stack + 16) == 0);
+    assert(portaos::stack_used(app_stack, app_stack) == 0);
+
     for (auto &word : __stack_bottom)
         word = 0xa5a5a5a5u;
 

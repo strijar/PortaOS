@@ -121,7 +121,7 @@ inline __attribute__((always_inline)) void write_pixel(uint16_t value) noexcept 
     InterruptGuard guard;
 
     *reinterpret_cast<volatile uint32_t *>(gpio + 0x218c) = value;
-    asm volatile(".rept %c0\n nop\n .endr" ::"i"(core_mhz / 12) : "memory");
+    asm volatile(".rept %c0\n nop\n .endr" ::"i"((core_mhz + 11) / 12) : "memory");
     *reinterpret_cast<volatile uint32_t *>(gpio + 0x2284) = 1u << 10;
     *reinterpret_cast<volatile uint32_t *>(gpio + 0x218c) = uint32_t(value) << 8;
     asm volatile(".rept %c0\n nop\n .endr" ::"i"(core_mhz / 4) : "memory");

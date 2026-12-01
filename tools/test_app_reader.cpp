@@ -27,7 +27,7 @@ void put(Stream &stream, size_t offset, uint32_t value) {
 
 int main() {
     using namespace portaos::app;
-    constexpr uint32_t hot = 0x100020d8;
+    constexpr uint32_t hot = 0x20008000;
     Stream             stream;
 
     std::memcpy(stream.bytes.data(), "PORTAPP\0", 8);
@@ -36,15 +36,14 @@ int main() {
     put(stream, 16, 64);
     put(stream, 20, 1);
     put(stream, 24, hot | 1);
-    put(stream, 28, 0x10089000);
-    put(stream, 32, 0x1008a000);
+    put(stream, 28, 0x2000d000);
+    put(stream, 32, 0x2000e000);
     put(stream, 40, 60);
     put(stream, 44, hot);
     put(stream, 48, 4);
     put(stream, 52, 4);
     put(stream, 56, 1);
     for (size_t limit = 0; limit < stream.bytes.size(); ++limit) {
-
         Image image;
         image.count = 8;
         stream.position = 0;

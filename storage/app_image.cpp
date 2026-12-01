@@ -21,10 +21,10 @@ uint32_t crc(uint32_t state, const uint8_t *p, size_t size) noexcept {
 }
 
 bool range(uint32_t address, uint32_t size, uint32_t hot_end) noexcept {
-    const uint32_t starts[] = { hot_end, 0x10080000, 0x20008000, 0x2000c000 };
-    const uint32_t ends[] = { 0x10018000, 0x1008a000, 0x2000c000, 0x20010000 };
+    const uint32_t starts[] = { hot_end, 0x2000c000 };
+    const uint32_t ends[] = { 0x2000c000, 0x2000e000 };
 
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < 2; ++i)
         if (address >= starts[i] && address < ends[i] && size && size <= ends[i] - address)
             return true;
 
@@ -40,7 +40,7 @@ bool overlaps(uint32_t a, uint32_t n, uint32_t b, uint32_t m) noexcept {
 uint32_t layout_id(uint32_t hot_end, const uint8_t *build_id) noexcept {
     // Format policy, C++ ABI, bank boundaries and exact kernel build.
 
-    const uint32_t words[] = { Version, Abi, hot_end, 0x10018000, 0x10080000, 0x1008a000, 0x20008000, 0x2000c000, 0x2000c000, 0x20010000 };
+    const uint32_t words[] = { Version, Abi, hot_end, 0x2000c000, 0x2000c000, 0x2000e000, 0xc20 };
     uint32_t       state = 0xffffffff;
 
     for (uint32_t value : words) {
@@ -59,7 +59,7 @@ uint32_t layout_id(uint32_t hot_end, const uint8_t *build_id) noexcept {
 Error validate(Reader read, void *context, uint32_t file_size, uint32_t hot_end, Image &image, const uint8_t *build_id) noexcept {
     image = {};
 
-    if (!read || hot_end < 0x10000000 || hot_end >= 0x10018000 || (hot_end & 7))
+    if (!read || hot_end != 0x20008000 || (hot_end & 7))
         return Error::Layout;
 
     if (file_size < HeaderSize || file_size > 200 * 1024 + HeaderSize + MaxSegments * SegmentSize)

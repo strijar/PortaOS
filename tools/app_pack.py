@@ -20,9 +20,8 @@ def number(value):
 def layout_id(hot_end, build_id=bytes(20)):
     if len(build_id) != 20:
         raise ValueError("kernel build-id must be 20 bytes")
-    return zlib.crc32(struct.pack('<10I', 1, 3, hot_end, 0x10018000,
-                                0x10080000, 0x1008a000, 0x20008000,
-                                0x2000c000, 0x2000c000, 0x20010000) + build_id)
+    return zlib.crc32(struct.pack('<7I', 1, 2, hot_end, 0x2000c000,
+                                0x2000c000, 0x2000e000, 0xc20) + build_id)
 
 
 def pack(manifest, directory, hot_end, build_id=bytes(20)):
@@ -56,7 +55,7 @@ def firmware_hot_end(elf, nm):
             symbols[fields[2]] = int(fields[0], 16)
     if symbols.get('__data_start') != 0x20000000 or symbols.get('__stack_top') != 0x20008000:
         raise ValueError('firmware must use AHB0 data and stack')
-    return symbols['__ramfunc_end']
+    return symbols['__app_code_start']
 
 
 def main():
