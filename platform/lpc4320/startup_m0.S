@@ -22,8 +22,6 @@
 .thumb_func
 Reset_Handler:
     cpsid i
-    movs r0, #6
-    bl portaos_boot_trace
     ldr r0, =__data_load
     ldr r1, =__data_start
     ldr r2, =__data_end

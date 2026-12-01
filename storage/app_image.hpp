@@ -5,7 +5,7 @@
 
 namespace portaos::app {
 
-constexpr uint32_t Version = 1, MaxSegments = 8, HeaderSize = 40, SegmentSize = 20;
+constexpr uint32_t Version = 2, MaxSegments = 8, HeaderSize = 52, SegmentSize = 20;
 
 struct Segment {
     uint32_t offset, address, file_size, memory_size, flags;
@@ -13,6 +13,7 @@ struct Segment {
 
 struct Image {
     uint32_t entry = 0, stack_begin = 0, stack_end = 0, count = 0;
+    uint32_t dsp_entry = 0, dsp_stack_begin = 0, dsp_stack_end = 0;
     Segment  segments[MaxSegments] {};
 };
 
@@ -33,6 +34,6 @@ using Reader = bool (*)(void *, uint8_t *, size_t);
 // Null build_id means twenty zero bytes, for host fixtures only.
 
 uint32_t layout_id(uint32_t hot_end, const uint8_t *build_id = nullptr) noexcept;
-Error    validate(Reader read, void *context, uint32_t file_size, uint32_t hot_end, Image &image, const uint8_t *build_id = nullptr) noexcept;
+Error    validate(Reader read, void *context, uint32_t file_size, uint32_t hot_end, Image &image, const uint8_t *build_id = nullptr, bool verify_payload = true) noexcept;
 
 }

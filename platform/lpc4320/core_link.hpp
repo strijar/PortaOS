@@ -4,10 +4,15 @@
 
 namespace portaos {
 
-// One outstanding request, M0 writer / M4 responder. No payload pointers.
-// This fixed ETB reservation is excluded from both app and kernel allocators.
+// One outstanding command; stop_generation remains writable while M4 runs an
+// app. M4 publishes parked only after the PSP bridge returns to resident Flash.
 struct CoreLink {
     uint32_t magic, m4_cpu, mhz, request, token, response, result;
+    uint32_t command, generation, running, entry, stack_begin, stack_end;
+    uint32_t stop_generation, frames, checksum;
+    int32_t  dsp_result;
+    uint8_t  build_id[20];
+    uint32_t audio[4]; // Source, control, configuration, I2S state before cleanup.
 };
 
 inline volatile CoreLink &core_link() noexcept {
@@ -15,6 +20,7 @@ inline volatile CoreLink &core_link() noexcept {
 }
 
 constexpr uint32_t CoreReady = 0x4d344f4b, PingMask = 0x50494e47;
+constexpr uint32_t CorePing = 0, CoreStart = 1;
 
 static_assert(sizeof(CoreLink) <= 256);
 }

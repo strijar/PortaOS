@@ -20,7 +20,11 @@ uint32_t crc(uint32_t state, const uint8_t *p, size_t size) noexcept {
     return state;
 }
 
-bool range(uint32_t address, uint32_t size, uint32_t hot_end) noexcept {
+bool range(uint32_t address, uint32_t size, uint32_t hot_end, bool dsp = false) noexcept {
+    if (dsp)
+        return size && ((address >= 0x10000000 && address < 0x10018000 && size <= 0x10018000 - address) ||
+                        (address >= 0x10080000 && address < 0x1008a000 && size <= 0x1008a000 - address));
+
     const uint32_t starts[] = { hot_end, 0x2000c000 };
     const uint32_t ends[] = { 0x2000c000, 0x2000e000 };
 
@@ -40,7 +44,7 @@ bool overlaps(uint32_t a, uint32_t n, uint32_t b, uint32_t m) noexcept {
 uint32_t layout_id(uint32_t hot_end, const uint8_t *build_id) noexcept {
     // Format policy, C++ ABI, bank boundaries and exact kernel build.
 
-    const uint32_t words[] = { Version, Abi, hot_end, 0x2000c000, 0x2000c000, 0x2000e000, 0xc20 };
+    const uint32_t words[] = { Version, Abi, hot_end, 0x2000c000, 0x2000c000, 0x2000e000, 0xc20, 0x10000000, 0x10018000, 0x10080000, 0x1008a000 };
     uint32_t       state = 0xffffffff;
 
     for (uint32_t value : words) {
@@ -56,7 +60,7 @@ uint32_t layout_id(uint32_t hot_end, const uint8_t *build_id) noexcept {
     return ~state;
 }
 
-Error validate(Reader read, void *context, uint32_t file_size, uint32_t hot_end, Image &image, const uint8_t *build_id) noexcept {
+Error validate(Reader read, void *context, uint32_t file_size, uint32_t hot_end, Image &image, const uint8_t *build_id, bool verify_payload) noexcept {
     image = {};
 
     if (!read || hot_end != 0x20008000 || (hot_end & 7))
@@ -83,6 +87,10 @@ Error validate(Reader read, void *context, uint32_t file_size, uint32_t hot_end,
     candidate.stack_begin = word(buffer + 28);
     candidate.stack_end = word(buffer + 32);
 
+    candidate.dsp_entry = word(buffer + 40);
+    candidate.dsp_stack_begin = word(buffer + 44);
+    candidate.dsp_stack_end = word(buffer + 48);
+
     const uint32_t expected = word(buffer + 36);
 
     std::memset(buffer + 36, 0, 4);
@@ -99,8 +107,19 @@ Error validate(Reader read, void *context, uint32_t file_size, uint32_t hot_end,
         !range(candidate.stack_begin, candidate.stack_end - candidate.stack_begin, hot_end))
         return Error::Range;
 
+    if (candidate.dsp_entry) {
+        if (candidate.dsp_entry < 0x10000001 || candidate.dsp_entry >= 0x10018000 ||
+            candidate.dsp_stack_begin < 0x10080000 || candidate.dsp_stack_end > 0x1008a000 ||
+            (candidate.dsp_stack_begin & 7) || (candidate.dsp_stack_end & 7) ||
+            candidate.dsp_stack_end <= candidate.dsp_stack_begin ||
+            candidate.dsp_stack_end - candidate.dsp_stack_begin < MinimumStack ||
+            !range(candidate.dsp_stack_begin, candidate.dsp_stack_end - candidate.dsp_stack_begin, hot_end, true))
+            return Error::Range;
+    } else if (candidate.dsp_stack_begin || candidate.dsp_stack_end)
+        return Error::Format;
+
     uint32_t position = HeaderSize + candidate.count * SegmentSize;
-    bool     entry_valid = false;
+    bool     entry_valid = false, dsp_entry_valid = false;
 
     for (uint32_t i = 0; i < candidate.count; ++i) {
         if (!read(context, buffer, SegmentSize))
@@ -113,28 +132,39 @@ Error validate(Reader read, void *context, uint32_t file_size, uint32_t hot_end,
         segment = { word(buffer), word(buffer + 4), word(buffer + 8), word(buffer + 12), word(buffer + 16) };
 
         if (segment.offset != position || segment.file_size > file_size - position ||
-            segment.file_size > segment.memory_size || segment.flags > 1)
+            segment.file_size > segment.memory_size || segment.flags > 3)
             return Error::Format;
 
-        if ((segment.address & 3) || !range(segment.address, segment.memory_size, hot_end) ||
-            overlaps(segment.address, segment.memory_size, candidate.stack_begin, candidate.stack_end - candidate.stack_begin))
+        if ((segment.address & 3) || !range(segment.address, segment.memory_size, hot_end, (segment.flags & 2) != 0) ||
+            overlaps(segment.address, segment.memory_size, candidate.stack_begin, candidate.stack_end - candidate.stack_begin) ||
+            (candidate.dsp_entry && overlaps(segment.address, segment.memory_size, candidate.dsp_stack_begin, candidate.dsp_stack_end - candidate.dsp_stack_begin)))
             return Error::Range;
 
         for (uint32_t j = 0; j < i; ++j)
             if (overlaps(segment.address, segment.memory_size, candidate.segments[j].address, candidate.segments[j].memory_size))
                 return Error::Range;
 
-        const uint32_t entry = candidate.entry & ~1u;
+        const bool     dsp = (segment.flags & 2) != 0;
+        const uint32_t tagged_entry = dsp ? candidate.dsp_entry : candidate.entry;
+        const uint32_t entry = tagged_entry & ~1u;
 
-        if (segment.flags == 1 && (candidate.entry & 1) && segment.file_size >= 2 &&
+        if (dsp && !candidate.dsp_entry)
+            return Error::Format;
+
+        if ((segment.flags & 1) && (tagged_entry & 1) && segment.file_size >= 2 &&
             entry >= segment.address && entry - segment.address <= segment.file_size - 2)
-            entry_valid = true;
+            (dsp ? dsp_entry_valid : entry_valid) = true;
 
         position += segment.file_size;
     }
 
-    if (position != file_size || !entry_valid)
+    if (position != file_size || !entry_valid || (candidate.dsp_entry && !dsp_entry_valid))
         return Error::Format;
+
+    if (!verify_payload) {
+        image = candidate;
+        return Error::None;
+    }
 
     position = HeaderSize + candidate.count * SegmentSize;
 

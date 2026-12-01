@@ -1,0 +1,373 @@
+// Run the actual M4 DMA service with modeled peripheral registers and real
+// Cortex-M4 SysTick/WFI. This checks control/cleanup, not an electrical I2S bus.
+#include "platform/lpc4320/audio_m4.hpp"
+#include "platform/lpc4320/core_link.hpp"
+#include "boards/h4m/audio.hpp"
+#include <cstdint>
+
+namespace {
+
+struct Cell {
+    uintptr_t address;
+    uint32_t  value;
+} cells[80];
+
+unsigned used, mode, timer_reads;
+uint32_t now;
+bool     codec_test, clock_access_fault, stream_test;
+unsigned stream_mode, stream_ticks, fill_calls, played_blocks;
+uint32_t saved_guard;
+unsigned service_calls;
+bool     service_period_ok, mute_before_halt, played_valid;
+
+uint32_t &cell(uintptr_t address) {
+    for (unsigned i = 0; i < used; ++i)
+        if (cells[i].address == address)
+            return cells[i].value;
+
+    cells[used] = { address, 0 };
+    return cells[used++].value;
+}
+
+void advance_dma() {
+    if (!(cell(0x40002150) & 1))
+        return;
+
+    if (cell(0x40002140) >= 0x20010000 && cell(0x40002140) < 0x20018000) {
+        if (*reinterpret_cast<const uint32_t *>(cell(0x40002140)) != (0x12340000 | stream_mode))
+            played_valid = false;
+        ++played_blocks;
+    }
+
+    const uint32_t next = cell(0x40002148);
+
+    if (next) {
+        const auto *descriptor = reinterpret_cast<const volatile uint32_t *>(next);
+
+        cell(0x40002140) = descriptor[0];
+        cell(0x40002144) = descriptor[1];
+        cell(0x40002148) = descriptor[2];
+        cell(0x4000214c) = descriptor[3];
+
+        if (stream_mode == 7 && played_blocks == 2)
+            cell(0x40002148) = saved_guard; // DMA fetched the old tail link before publication.
+    } else
+        cell(0x40002150) &= ~1u;
+
+    cell(0x40002014) = 4; // Sticky per-descriptor TC must not end the stream.
+}
+
+int32_t fill_stream(void *, uint32_t *buffer, uint32_t capacity) noexcept {
+    ++fill_calls;
+
+    for (unsigned i = 0; i < capacity; ++i)
+        buffer[i] = 0x12340000 | stream_mode;
+
+    if (stream_mode == 8)
+        return 1; // Short blocks are rejected: polling requires full 60 ms slots.
+
+    if (stream_mode == 1 && fill_calls == 4) {
+        advance_dma();
+        advance_dma(); // Slow producer: reach guard, never a partial PCM slot.
+    }
+
+    if (stream_mode == 5 && fill_calls == 4)
+        return -1;
+
+    return fill_calls <= (stream_mode == 6 ? 1u : stream_mode == 7 ? 4u
+                                                                   : 9u)
+               ? int32_t(capacity)
+               : 0;
+}
+
+int32_t service_stream(void *) noexcept {
+    ++service_calls;
+
+    if (cell(0x40002150) & 1) {
+        if (*reinterpret_cast<volatile uint32_t *>(0xe000e014) != 199999)
+            service_period_ok = false;
+    }
+
+    if (stream_mode == 11)
+        return portaos::AudioFlush;
+
+    if (stream_mode == 12 && fill_calls == 1)
+        return portaos::AudioFlush;
+
+    if (stream_mode == 13 && fill_calls >= 4)
+        return portaos::AudioFlush;
+
+    if (stream_mode == 17 && stream_ticks >= 3 && !played_blocks) {
+        advance_dma();
+        advance_dma(); // Slow service misses a PCM slot: must fail, not replay.
+    }
+
+    if (stream_ticks >= 3) {
+        if (stream_mode == 9)
+            return portaos::AudioFlush;
+
+        if (stream_mode == 10)
+            return -1;
+
+        if (stream_mode == 15)
+            return 99;
+
+        if (stream_mode == 16) {
+            portaos::core_link().stop_generation = portaos::core_link().generation;
+            return portaos::AudioFlush;
+        }
+    }
+    return 0;
+}
+
+}
+
+namespace portaos {
+
+volatile uint32_t &reg(uintptr_t address) noexcept {
+    if (codec_test) {
+        // WM8731 ACK-only I2C fixture. Reads advance completed transactions;
+        // codec analog behaviour is outside this ordering test.
+        if (address == 0x400a1000) {
+            auto &control = cell(address);
+            auto &status = cell(address + 4);
+            auto &clear = cell(address + 0x18);
+
+            if (control & 32) {
+                control = 8;
+                status = 8;
+            } else if (control & 16)
+                control = 0;
+            else if (clear & 8) {
+                control = 8;
+                status = status == 8 ? 0x18 : 0x28;
+            }
+
+            clear = 0;
+        }
+
+        // CCU branch registers require their upstream clock (UM10503 13.2).
+        if (address == 0x40052100 && (cell(0x400500c0) & 1))
+            clock_access_fault = true;
+    }
+
+    // DMA can issue its first FIFO write immediately after channel enable.
+    // UM10503 DAO.STOP disables FIFO accesses; reject this ordering even if
+    // software clears STOP in the very next MMIO write.
+    if ((cell(0x40002150) & 1) && (cell(0x400a2000) & 0x18))
+        cell(0x40002018) = 4;
+
+    // A request at TX depth 4 guarantees four free words, not 32. Model a
+    // fast DMA burst with no concurrent serial drain. Oversized bursts fill
+    // the eight-word FIFO; the following write fails. The later status read
+    // sees an empty FIFO again, as in the owner's captured failure.
+    if (!codec_test && (cell(0x40002150) & 1)) {
+        constexpr unsigned bursts[] = { 1, 4, 8, 16, 32, 64, 128, 256 };
+        const unsigned     burst = bursts[(cell(0x4000214c) >> 15) & 7];
+        const unsigned     depth = (cell(0x400a2018) >> 16) & 15;
+
+        if (depth <= 8 && burst > 8 - depth) {
+            cell(0x40002018) = 4;
+            cell(0x40002140) += 13 * 4; // Replay captured prefetch, not a bus timing model.
+            cell(0x4000214c) -= 8;
+            cell(0x40002150) &= ~1u;
+            cell(0x400a2010) = 7;
+        }
+    }
+
+    if (stream_test && stream_mode >= 9 && stream_mode != 14 && (cell(0x40002150) & (1u << 18)) && !(cell(0x400a2000) & (1u << 15)))
+        mute_before_halt = false;
+
+    if (address >= 0xe0000000)
+        return *reinterpret_cast<volatile uint32_t *>(address);
+
+    if (address == 0x40084008) {
+        now += stream_test && stream_mode >= 9 ? 200000 : 2000000;
+        ++timer_reads;
+
+        if (stream_test) {
+            ++stream_ticks;
+
+            if (!saved_guard && (cell(0x40002150) & 1) && stream_mode == 7) {
+                const auto *second = reinterpret_cast<const uint32_t *>(cell(0x40002148));
+                const auto *third = reinterpret_cast<const uint32_t *>(second[2]);
+
+                saved_guard = third[2];
+            }
+
+            if (stream_mode != 4 && stream_ticks % (stream_mode >= 9 ? 60 : 6) == 0)
+                advance_dma();
+
+            if (stream_ticks == 3 && stream_mode == 2) {
+                cell(0x40002018) = 4;
+                cell(0x40002150) &= ~1u;
+            }
+
+            if (stream_ticks == 3 && stream_mode == 3)
+                core_link().stop_generation = core_link().generation;
+        } else if (timer_reads == 3) {
+            if (mode == 0) {
+                cell(0x40002014) = 4;
+                cell(0x40002150) &= ~1u;
+            }
+
+            if (mode == 1 || mode == 4)
+                cell(0x40002018) = 4;
+
+            if (mode == 3)
+                core_link().stop_generation = core_link().generation;
+
+            if (mode == 4)
+                cell(0x40002150) |= 1u << 17;
+        }
+
+        return now;
+    }
+
+    if (address == 0x4000201c)
+        cell(address) = (cell(0x40002150) & 1) ? 4 : 0;
+
+    return cell(address);
+}
+
+}
+
+namespace portaos {
+
+void delay_us(uint32_t) noexcept {
+}
+
+void delay_ms(uint32_t) noexcept {
+}
+
+namespace lcd {
+
+void audio_reset(bool) noexcept {
+}
+
+}
+
+}
+
+int audio_hw_test() {
+    codec_test = true;
+    cell(0x4005002c) = 1;
+    cell(0x40053154) = 0xffffffff;
+    cell(0x40086300) = 0x51;
+    cell(0x40086304) = 0x52;
+    cell(0x40086308) = 0x53;
+
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        if (portaos::audio::prepare() != 1 || !portaos::audio::volume(0))
+            return 50;
+
+        // PortaPack routes I2S0 to P3_0/1/2, not P6_0/1/2. SCU groups
+        // have a 0x80 stride; preserve unrelated P6 pin configuration.
+        if (cell(0x40086180) != 0x42 || cell(0x40086184) != 0x40 ||
+            cell(0x40086188) != 0 || cell(0x40086300) != 0x51 ||
+            cell(0x40086304) != 0x52 || cell(0x40086308) != 0x53)
+            return 53;
+
+        portaos::audio::shutdown();
+
+        if (clock_access_fault)
+            return 51;
+
+        if (!(cell(0x400500c0) & 1) || !(cell(0x40050030) & 1))
+            return 52;
+    }
+
+    codec_test = false;
+
+    stream_test = true;
+
+    constexpr int stream_expected[] = { 0, -5, -2, 1, -3, -6, 0, -5, -6, 2, -7, 2, 2, 2, 0, -7, 1, -5 };
+
+    for (stream_mode = 0; stream_mode < 18; ++stream_mode) {
+        used = timer_reads = now = stream_ticks = fill_calls = played_blocks = saved_guard = service_calls = 0;
+        service_period_ok = mute_before_halt = played_valid = true;
+        auto *buffers = reinterpret_cast<uint32_t *>(0x20010000);
+        for (unsigned i = 0; i < portaos::AudioBufferWords; ++i)
+            buffers[i] = 0x77777777;
+        cell(0x4005002c) = 1;
+        cell(0x40053150) = 0xffffffff;
+        portaos::core_link().generation = 7;
+        portaos::core_link().stop_generation = 0;
+
+        const int result = portaos::audio_stream(reinterpret_cast<uint32_t *>(0x20010000), fill_stream, nullptr, stream_mode >= 9 ? service_stream : nullptr);
+
+        if (result != stream_expected[stream_mode])
+            return 70 + stream_mode;
+
+        if (!portaos::audio_idle() || cell(0x40002140) || cell(0x40002148))
+            return 80 + stream_mode;
+
+        if (!service_period_ok)
+            return 120 + stream_mode;
+
+        if (!mute_before_halt)
+            return 150 + stream_mode;
+
+        if (!played_valid)
+            return 180 + stream_mode;
+
+        if (stream_mode >= 9 && !service_calls)
+            return 111;
+
+        if ((stream_mode == 9 || stream_mode == 10 || stream_mode == 15 || stream_mode == 16) && (played_blocks || fill_calls != 3))
+            return 112;
+
+        if ((stream_mode == 11 && fill_calls != 0) || (stream_mode == 12 && fill_calls != 1))
+            return 113;
+
+        if (stream_mode == 13 && (fill_calls != 4 || played_blocks != 1))
+            return 114;
+
+        if (stream_mode == 14 && played_blocks != 9)
+            return 115;
+
+        if (result == portaos::AudioFlush) {
+            for (unsigned i = 0; i < portaos::AudioBufferWords; ++i)
+                if (buffers[i])
+                    return 116;
+        }
+
+        if ((stream_mode == 0 && played_blocks != 9) || (stream_mode == 6 && played_blocks != 1))
+            return 90 + stream_mode;
+    }
+
+    stream_test = false;
+
+    constexpr int expected[] = { 0, -2, -3, 1, -4 };
+
+    for (mode = 0; mode < 5; ++mode) {
+        used = timer_reads = now = 0;
+        cell(0x4005002c) = 1;
+        cell(0x40053150) = 0xffffffff;
+        cell(0x4004311c) = 0x12345678;
+        portaos::core_link().generation = 7;
+        portaos::core_link().stop_generation = 0;
+
+        const int result = portaos::audio_play(reinterpret_cast<const uint32_t *>(0x20010000), 2883);
+
+        if (mode == 1 && (portaos::core_link().audio[0] != 0x20010000 ||
+                          (portaos::core_link().audio[1] & 0xfff) != 2883 ||
+                          portaos::core_link().audio[2] == 0))
+            return 60; // Snapshot survives clearing the actual DMA registers.
+
+        if (result != expected[mode])
+            return 10 + mode;
+
+        if ((*reinterpret_cast<volatile uint32_t *>(0xe000e010) & 1) || cell(0x400a2018))
+            return 20 + mode;
+
+        if (mode != 4) {
+            if (!portaos::audio_idle() || cell(0x40002140) || cell(0x40002144) ||
+                cell(0x40002148) || cell(0x40002150) || cell(0x4004311c) != 0x12345678)
+                return 30 + mode;
+        } else if (portaos::audio_idle())
+            return 40; // Stuck active channel must prevent park and unloading.
+    }
+
+    return 0;
+}

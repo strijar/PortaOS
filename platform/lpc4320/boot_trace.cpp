@@ -1,10 +1,10 @@
 #include "boot_trace.hpp"
 #include "platform.hpp"
 
-// DEBUG-boot-stage. Pre-r6 LED pinout/polarity: local Mayhem common/gpio.hpp
+// Fatal indication. Pre-r6 LED pinout/polarity: local Mayhem common/gpio.hpp
 // map_led_usb/map_led_rx/map_led_tx, non-PRALINE GPIO defaults (active high).
 // MMIO: local libopencm3 LPC43xx gpio.h and scu.h. No RF control is touched.
-extern "C" void portaos_boot_trace(uint32_t stage) noexcept {
+static void set_leds(uint32_t stage) noexcept {
     using portaos::reg;
 
     constexpr uint32_t mask = (1u << 1) | (1u << 2) | (1u << 8);
@@ -22,7 +22,7 @@ extern "C" void portaos_boot_trace(uint32_t stage) noexcept {
     asm volatile("dsb" ::: "memory");
 }
 
-// DEBUG-boot-stage: visible failure code without relying on SysTick/DWT/TIMER0.
+// Visible failure code without relying on SysTick/DWT/TIMER0.
 // A fixed instruction loop is intentional: timing need only be human-readable
 // at either boot 96 MHz or final 200 MHz. USB stays on, RX pulses.
 // Bit 8 selects TX on as the marker for detailed I2C errors.
@@ -40,13 +40,17 @@ extern "C" [[noreturn]] void portaos_boot_error(uint32_t pulses) noexcept {
 
     for (;;) {
         for (uint32_t count = 0; count < pulses; ++count) {
-            portaos_boot_trace(base | 2);
+            set_leds(base | 2);
             pause();
-            portaos_boot_trace(base);
+            set_leds(base);
             pause();
         }
 
         for (unsigned count = 0; count < 5; ++count)
             pause();
     }
+}
+
+extern "C" void portaos_leds_off() noexcept {
+    set_leds(0);
 }

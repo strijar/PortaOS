@@ -41,8 +41,8 @@ class Fat {
     // the cursor is closed. nullptr is allowed only with capacity=0.
     // Media must remain unchanged between open and reads. No seek or writes.
 
-    bool  read(void *destination, size_t capacity, size_t &count) noexcept;
-    void  close() noexcept;
+    bool read(void *destination, size_t capacity, size_t &count) noexcept;
+    void close() noexcept;
 
     Error error() const noexcept {
         return error_;
@@ -50,20 +50,21 @@ class Fat {
 
     const char *error_text() const noexcept;
 
-    bool        fat32() const noexcept {
+    bool fat32() const noexcept {
         return fat32_;
     }
 
   private:
-    bool     load(uint32_t sector) noexcept;
-    bool     boot(uint32_t base, uint32_t available) noexcept;
-    bool     next(uint32_t &cluster) noexcept;
-    bool     fail(Error error) noexcept;
+    bool load(uint32_t sector) noexcept;
+    bool boot(uint32_t base, uint32_t available) noexcept;
+    bool next(uint32_t &cluster) noexcept;
+    bool fail(Error error) noexcept;
 
     Reader   reader_;
     void    *context_;
     uint32_t sectors_;
     uint8_t  buffer_[512] {};
+    uint32_t buffered_sector_ = 0xffffffff;
     uint32_t fat_ = 0, data_ = 0, root_ = 0, clusters_ = 0, root_entries_ = 0;
     uint8_t  cluster_sectors_ = 0;
     bool     fat32_ = false, mounted_ = false;

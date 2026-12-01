@@ -33,8 +33,13 @@ Reset_Handler:
     ldr r0, =__stack_top
 #endif
     msr msp, r0
-    movs r0, #1
-    bl portaos_boot_trace
+    /* Shared peripheral bus must not depend on the removed LED stage probe.
+     * Local libopencm3 LPC43xx ccu.h: CLK_M4_BUS.RUN. */
+    ldr r0, =0x40051400
+    ldr r1, [r0]
+    orr r1, r1, #1
+    str r1, [r0]
+    dsb
     /* Hold M0APP reset; never write a zero to its RESET_CTRL1 bit. */
     ldr r0, =0x40053104
     mov r1, #0x01000000

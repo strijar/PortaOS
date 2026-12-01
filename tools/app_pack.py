@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack raw segments into experimental PortaOS .app v1; no ELF relocation."""
+"""Pack raw segments into experimental PortaOS .app v2; no ELF relocation."""
 import argparse
 import json
 from pathlib import Path
@@ -20,15 +20,15 @@ def number(value):
 def layout_id(hot_end, build_id=bytes(20)):
     if len(build_id) != 20:
         raise ValueError("kernel build-id must be 20 bytes")
-    return zlib.crc32(struct.pack('<7I', 1, 2, hot_end, 0x2000c000,
-                                0x2000c000, 0x2000e000, 0xc20) + build_id)
+    return zlib.crc32(struct.pack('<11I', 2, 2, hot_end, 0x2000c000,
+                                0x2000c000, 0x2000e000, 0xc20, 0x10000000, 0x10018000, 0x10080000, 0x1008a000) + build_id)
 
 
 def pack(manifest, directory, hot_end, build_id=bytes(20)):
     segments = manifest['segments']
     if not 1 <= len(segments) <= 8:
         raise ValueError('expected 1..8 segments')
-    offset = 40 + 20 * len(segments)
+    offset = 52 + 20 * len(segments)
     table, payload = bytearray(), bytearray()
     for segment in segments:
         path = directory / segment['file'] if segment.get('file') else None
@@ -39,9 +39,11 @@ def pack(manifest, directory, hot_end, build_id=bytes(20)):
                              number(segment['memory_size']), number(segment.get('flags', 0)))
         payload += data
         offset += len(data)
-    image = bytearray(struct.pack('<8s8I', b'PORTAPP\0', 1, layout_id(hot_end, build_id), offset,
+    image = bytearray(struct.pack('<8s11I', b'PORTAPP\0', 2, layout_id(hot_end, build_id), offset,
                                  len(segments), number(manifest['entry']),
-                                 number(manifest['stack_begin']), number(manifest['stack_end']), 0))
+                                 number(manifest['stack_begin']), number(manifest['stack_end']), 0,
+                                 number(manifest.get('dsp_entry', 0)), number(manifest.get('dsp_stack_begin', 0)),
+                                 number(manifest.get('dsp_stack_end', 0))))
     image += table + payload
     struct.pack_into('<I', image, 36, zlib.crc32(image))
     return image

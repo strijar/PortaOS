@@ -1,6 +1,8 @@
 #include "platform.hpp"
 #include "core_link.hpp"
 #include "boot_trace.hpp"
+#include "m4_payload.hpp"
+#include "m4_identity.hpp"
 
 extern "C" {
 volatile uint32_t portaos_status;
@@ -13,10 +15,15 @@ volatile uint32_t &reg(uintptr_t address) noexcept {
 }
 
 bool m4_ping(uint32_t token) noexcept {
-    auto          &link = core_link();
+    auto &link = core_link();
+
+    if (!dsp_parked())
+        return false;
+
     const uint32_t sequence = link.request + 1;
     const uint32_t start = cycle_count();
 
+    link.command = CorePing;
     link.token = token;
     asm volatile("dmb" ::: "memory");
     link.request = sequence;
@@ -39,6 +46,10 @@ bool platform_init() noexcept {
         reg(0x40050044) != 0x04091880 ||
         !(reg(0x40050040) & 1))
         return false;
+
+    for (unsigned i = 0; i < 20; ++i)
+        if (link.build_id[i] != expected_m4_build_id[i])
+            return false;
 
     return cycle_counter_start() && m4_ping(0x424f4f54);
 }
@@ -72,5 +83,97 @@ void delay_ms(uint32_t ms) noexcept {
     portaos_status = status;
 
     portaos_boot_error(status == 0xe001 ? 6 : 7);
+}
+}
+
+namespace portaos {
+
+bool dsp_parked() noexcept {
+    const auto &link = core_link();
+    const bool  parked = link.running == 0 && link.request == link.response;
+
+    asm volatile("dmb" ::: "memory");
+    return parked;
+}
+
+bool dsp_start(uint32_t entry, uint32_t stack_begin, uint32_t stack_end) noexcept {
+    auto &link = core_link();
+
+    if (!dsp_parked())
+        return false;
+
+    uint32_t generation = link.generation + 1;
+
+    if (!generation)
+        ++generation;
+
+    link.entry = entry;
+    link.stack_begin = stack_begin;
+    link.stack_end = stack_end;
+    link.generation = generation;
+    link.stop_generation = 0;
+    link.command = CoreStart;
+
+    const uint32_t sequence = link.request + 1;
+    const uint32_t begin = cycle_count();
+
+    asm volatile("dmb" ::: "memory");
+    link.request = sequence;
+    asm volatile("dsb\n sev" ::: "memory");
+
+    while (link.response != sequence)
+        if (cycle_count() - begin > core_mhz * 100000)
+            stop(0xe030); // Never reuse memory after an ambiguous Start timeout.
+
+    asm volatile("dmb" ::: "memory");
+    return link.result == generation;
+}
+
+bool dsp_stop() noexcept {
+    auto &link = core_link();
+
+    if (link.request != link.response)
+        return false;
+
+    if (!link.running)
+        return true;
+
+    link.stop_generation = link.generation;
+    asm volatile("dsb\n sev" ::: "memory");
+
+    const uint32_t begin = cycle_count();
+
+    while (link.running)
+        if (cycle_count() - begin > core_mhz * 500000)
+            return false;
+
+    asm volatile("dmb" ::: "memory");
+    return dsp_parked();
+}
+
+bool dsp_status(DspStatus *status) noexcept {
+    if (!status)
+        return false;
+
+    const auto &link = core_link();
+    uint32_t    before;
+
+    // M4 publishes checksum before frames; completed self-test then holds both
+    // fixed until Stop. Retrying avoids a frame change during the snapshot.
+    do {
+        before = link.frames;
+        asm volatile("dmb" ::: "memory");
+        *status = {
+            link.generation,
+            link.running,
+            before,
+            link.checksum,
+            link.dsp_result,
+            {link.audio[0], link.audio[1], link.audio[2], link.audio[3]}
+        };
+        asm volatile("dmb" ::: "memory");
+    } while (before != link.frames);
+
+    return true;
 }
 }

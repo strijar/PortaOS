@@ -6,15 +6,16 @@
 #include <cassert>
 #include <cstring>
 #include <algorithm>
+#include <cstdio>
 
 namespace {
 
 struct Fixture {
     std::vector<uint8_t>                      file;
     std::array<uint8_t, 512>                  boot {}, fat {};
-    std::array<std::array<uint8_t, 16386>, 3> memory;
+    std::array<std::array<uint8_t, 16386>, 5> memory;
     bool                                      fat32 = false, loading = false;
-    unsigned                                  mode = 0, maps = 0;
+    unsigned                                  mode = 0, maps = 0, data_reads = 0;
 };
 
 void put(uint8_t *p, uint32_t value, unsigned width) {
@@ -39,6 +40,8 @@ bool sector(void *context, uint32_t sector, uint8_t *out) {
     }
     // Deliberately non-contiguous file clusters: 4, 6, 8, ...
     if (sector >= data + 2 && (sector - data) % 2 == 0) {
+        ++f.data_reads;
+
         const size_t offset = ((sector - data) / 2 - 1) * 512;
 
         if (f.loading && f.mode == 3 && offset >= 512)
@@ -51,19 +54,19 @@ bool sector(void *context, uint32_t sector, uint8_t *out) {
 
 uint8_t *map(void *context, uint32_t address, uint32_t size) {
     auto          &f = *static_cast<Fixture *>(context);
-    const uint32_t addresses[] = { 0x20008000, 0x2000a000, 0x2000c000 };
+    const uint32_t addresses[] = { 0x20008000, 0x2000a000, 0x2000c000, 0x10000000, 0x10080000 };
 
     ++f.maps;
     if (!f.loading) {
         f.loading = true;
         if (f.mode == 1)
-            f.file[44] ^= 4; // Changed destination in metadata.
+            f.file[56] ^= 4; // Changed destination in metadata.
         if (f.mode == 2)
             f.file.back() ^= 1; // Payload changes after successful validation.
     }
     if (f.mode == 5 && f.maps == 2)
         return nullptr;
-    for (unsigned i = 0; i < 3; ++i) {
+    for (unsigned i = 0; i < 5; ++i) {
         if (address == addresses[i]) {
             assert(size <= 16384);
             return f.memory[i].data() + 1;
@@ -75,7 +78,9 @@ uint8_t *map(void *context, uint32_t address, uint32_t size) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 2);
+    assert(argc == 2 || argc == 3);
+
+    const bool verify = argc == 2;
 
     std::ifstream              input(argv[1], std::ios::binary);
     const std::vector<uint8_t> original { std::istreambuf_iterator<char>(input), {} };
@@ -84,6 +89,9 @@ int main(int argc, char **argv) {
 
     for (bool fat32 : { false, true }) {
         for (unsigned mode = 0; mode < 8; ++mode) {
+            if (!verify && mode != 0 && mode != 3 && mode != 5 && mode != 7)
+                continue;
+
             Fixture f;
 
             f.file = original;
@@ -125,13 +133,16 @@ int main(int argc, char **argv) {
             assert(volume.mount());
 
             const uint8_t different_build[20] { 1 };
-            const auto    result = portaos::app::load(volume, entry, 0x20008000, map, &f, image, mode == 7 ? different_build : nullptr);
+            const auto    result = portaos::app::load(volume, entry, 0x20008000, map, &f, image, mode == 7 ? different_build : nullptr, verify);
             using Error = portaos::app::Error;
             const Error expected[] = { Error::None, Error::Changed, Error::Checksum, Error::Io, Error::Io, Error::Range, Error::Checksum, Error::Layout };
 
             assert(result == expected[mode]);
             if (!mode) {
-                assert(image.count == 3);
+                std::fprintf(stderr, "app %zu B: %u data reads, expected %u (selected passes)\n", original.size(), f.data_reads, (verify ? 2 : 1) * clusters);
+                assert(f.data_reads == (verify ? 2 : 1) * clusters);
+                assert(image.count == 3 || image.count == 5);
+                assert(image.dsp_entry == (image.count == 5 ? 0x10000001u : 0));
                 for (unsigned i = 0; i < image.count; ++i) {
                     const auto &s = image.segments[i];
                     const auto *memory = f.memory[i].data() + 1;

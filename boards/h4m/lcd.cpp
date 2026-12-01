@@ -231,6 +231,13 @@ void window(uint16_t x1, uint16_t y1, uint16_t x2, uint16_t y2) noexcept {
     command(0x2c);
 }
 
+void audio_reset(bool active) noexcept {
+    InterruptGuard guard;
+
+    control = uint8_t((control & ~2u) | (active ? 2 : 0));
+    write_control();
+}
+
 void backlight(bool enabled) noexcept {
     control = uint8_t((control & 0x7b) | (enabled ? 0x80 : 0));
     write_control();

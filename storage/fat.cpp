@@ -121,7 +121,18 @@ bool Fat::load(uint32_t sector) noexcept {
     if (sector >= sectors_)
         return fail(Error::Invalid);
 
-    return (reader_ && reader_(context_, sector, buffer_)) || fail(Error::Io);
+    if (sector == buffered_sector_)
+        return true;
+
+    // Reuse the existing sector buffer for small sequential reads and FAT walks.
+    // Invalidate before I/O: a failed read may partially overwrite the buffer.
+    buffered_sector_ = 0xffffffff;
+
+    if (!reader_ || !reader_(context_, sector, buffer_))
+        return fail(Error::Io);
+
+    buffered_sector_ = sector;
+    return true;
 }
 
 bool Fat::boot(uint32_t base, uint32_t available) noexcept {
@@ -232,6 +243,7 @@ bool Fat::next(uint32_t &cluster) noexcept {
 }
 
 bool Fat::list(uint32_t skip, Entry *entries, size_t capacity, size_t &count, bool &more, uint32_t directory) noexcept {
+    buffered_sector_ = 0xffffffff; // Rescan must observe the current directory.
     count = 0;
     more = false;
     error_ = Error::None;
@@ -331,6 +343,7 @@ bool Fat::list(uint32_t skip, Entry *entries, size_t capacity, size_t &count, bo
 }
 
 void Fat::close() noexcept {
+    buffered_sector_ = 0xffffffff; // Includes reopen and mount; CRC passes stay independent.
     file_open_ = false;
     file_cluster_ = file_remaining_ = file_offset_ = 0;
 }

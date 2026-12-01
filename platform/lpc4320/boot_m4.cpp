@@ -6,13 +6,18 @@
  */
 #include "platform.hpp"
 #include "core_link.hpp"
+#include "audio_m4.hpp"
 #include "boot_trace.hpp"
 #include "i2c_start.hpp"
+#include "system/dsp_abi.hpp"
 
 extern "C" {
 volatile uint32_t portaos_status;
 bool              portaos_clock_200() noexcept;
 }
+
+extern "C" const uint8_t __kernel_build_id[];
+extern "C" int32_t       portaos_app_call(uint32_t, uint32_t, const portaos::DspContext *) noexcept;
 
 namespace portaos {
 
@@ -187,6 +192,21 @@ bool clock_source() {
     return checked(3, 0x7f); // Only CLK7, 40 MHz MCU reference.
 }
 
+bool payload_stop_requested() {
+    asm volatile("dmb" ::: "memory");
+    const auto &link = portaos::core_link();
+
+    return link.stop_generation == link.generation;
+}
+
+void payload_publish(uint32_t frames, uint32_t checksum) {
+    auto &link = portaos::core_link();
+
+    link.checksum = checksum;
+    asm volatile("dmb" ::: "memory");
+    link.frames = frames;
+}
+
 [[noreturn]] void halt(uint32_t status) {
     portaos_status = status;
 
@@ -197,8 +217,6 @@ bool clock_source() {
 extern "C" [[noreturn]] void runtime_start() {
     using namespace portaos;
 
-    portaos_boot_trace(2);
-
     if ((reg(0x40050044) & 0x1fff3083) != 0x01170080 || !(reg(0x40050040) & 1) ||
         (reg(0x40050050) & 0x1f00003d) != 0x09000008 ||
         (reg(0x4005006c) & 0x1f000001) != 0x0e000000)
@@ -208,17 +226,11 @@ extern "C" [[noreturn]] void runtime_start() {
     reg(0xe0001004) = 0;
     reg(0xe0001000) |= 1;
 
-    portaos_boot_trace(3);
-
     if (!clock_source())
         halt(0xe202);
 
-    portaos_boot_trace(4);
-
     if (!portaos_clock_200())
         halt(0xe203);
-
-    portaos_boot_trace(5);
 
     reg(0x40051520) |= 1; // TIMER0 shares core clock, used by M0 deadlines.
     reg(0x40084004) = 2;
@@ -229,6 +241,9 @@ extern "C" [[noreturn]] void runtime_start() {
     reg(0x40084004) = 1;
 
     auto &link = core_link();
+
+    for (unsigned i = 0; i < 20; ++i)
+        link.build_id[i] = __kernel_build_id[i];
 
     link.m4_cpu = reg(0xe000ed00);
     link.mhz = 200;
@@ -260,10 +275,62 @@ extern "C" [[noreturn]] void runtime_start() {
 
         if (request != link.response) {
             asm volatile("dmb" ::: "memory");
-            link.result = link.token ^ PingMask;
-            asm volatile("dmb" ::: "memory");
-            link.response = request;
-            asm volatile("dsb" ::: "memory");
+
+            if (link.command == CorePing) {
+                link.result = link.token ^ PingMask;
+                asm volatile("dmb" ::: "memory");
+                link.response = request;
+            } else if (link.command == CoreStart) {
+                const uint32_t entry = link.entry;
+                const uint32_t bottom = link.stack_begin, top = link.stack_end;
+                const uint32_t generation = link.generation;
+
+                // Independently bound dispatch even if mailbox metadata is bad.
+                if (!(entry & 1) || entry < 0x10000001 || entry >= 0x10018000 ||
+                    (bottom & 7) || (top & 7) || bottom < 0x10080000 ||
+                    top > 0x1008a000 || top <= bottom || top - bottom < 2048 || !generation) {
+                    link.result = 0;
+                    asm volatile("dmb" ::: "memory");
+                    link.response = request;
+                    continue;
+                }
+
+                const DspContext context { 2, sizeof(DspContext), generation, payload_stop_requested, payload_publish, audio_play, audio_stream };
+
+                // Consume Start's latched IRQ before ACK permits M0 to send Stop.
+                // Payload WFI must sleep until a new TXEV, not spin on Start.
+                reg(0x40043400) = 0;
+                reg(0xe000e280) = 2;
+                asm volatile("dsb" ::: "memory");
+
+                link.frames = link.checksum = 0;
+                link.dsp_result = 0;
+
+                for (auto &value : link.audio)
+                    value = 0;
+
+                link.running = 1;
+                link.result = generation;
+                asm volatile("dmb" ::: "memory");
+                link.response = request;
+                asm volatile("dsb" ::: "memory");
+
+                const int32_t result = portaos_app_call(entry, top, &context);
+
+                // Resident audio DMA must be quiescent before app RAM can be reused.
+                if (!audio_idle() || (reg(0xe000e010) & 1) || reg(0xe000e100) != 2 || reg(0xe000e104) != 0 ||
+                    reg(0xe000ed08) != 0x14000000)
+                    halt(0xe031);
+
+                link.dsp_result = result;
+                link.entry = link.stack_begin = link.stack_end = 0;
+                asm volatile("dmb" ::: "memory");
+                link.running = 0; // No PC/SP/callback now points into app RAM.
+            } else {
+                link.result = 0;
+                asm volatile("dmb" ::: "memory");
+                link.response = request;
+            }
         }
 
         asm volatile("wfi");

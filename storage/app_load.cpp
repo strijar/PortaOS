@@ -11,6 +11,7 @@ struct Transfer {
     uint8_t  metadata[HeaderSize + MaxSegments * SegmentSize] {};
     uint8_t *destinations[MaxSegments] {};
     uint32_t position = 0;
+    bool     verify = true;
     bool     loading = false, changed = false, memory_error = false;
 };
 
@@ -51,10 +52,10 @@ bool read(void *context, uint8_t *buffer, size_t count) {
 
                 std::memcpy(destination, source, stop - start);
 
-                const volatile uint8_t *verify = destination;
+                const volatile uint8_t *readback = destination;
 
-                for (uint32_t j = 0; j < stop - start; ++j) {
-                    if (verify[j] != source[j]) {
+                for (uint32_t j = 0; transfer.verify && j < stop - start; ++j) {
+                    if (readback[j] != source[j]) {
                         transfer.memory_error = true;
                         return false;
                     }
@@ -69,7 +70,7 @@ bool read(void *context, uint8_t *buffer, size_t count) {
 
 }
 
-Error load(Fat &volume, const Fat::Entry &file, uint32_t hot_end, Map map, void *target, Image &image, const uint8_t *build_id) noexcept {
+Error load(Fat &volume, const Fat::Entry &file, uint32_t hot_end, Map map, void *target, Image &image, const uint8_t *build_id, bool verify) noexcept {
     image = {};
     volume.close();
 
@@ -80,7 +81,10 @@ Error load(Fat &volume, const Fat::Entry &file, uint32_t hot_end, Map map, void 
         return Error::Io;
 
     Transfer transfer { volume };
-    Error    result = validate(read, &transfer, file.size, hot_end, transfer.plan, build_id);
+
+    transfer.verify = verify;
+
+    Error result = validate(read, &transfer, file.size, hot_end, transfer.plan, build_id, verify);
 
     if (result == Error::None) {
         for (uint32_t i = 0; i < transfer.plan.count; ++i) {
@@ -95,7 +99,24 @@ Error load(Fat &volume, const Fat::Entry &file, uint32_t hot_end, Map map, void 
         }
     }
 
-    if (result == Error::None) {
+    if (result == Error::None && !verify) {
+        uint8_t buffer[128];
+
+        transfer.loading = true;
+
+        while (transfer.position < file.size) {
+            const size_t remaining = file.size - transfer.position;
+            const size_t count = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+
+            if (!read(&transfer, buffer, count)) {
+                result = Error::Io;
+                break;
+            }
+        }
+
+        if (result == Error::None)
+            image = transfer.plan;
+    } else if (result == Error::None) {
         transfer.loading = true;
         transfer.position = 0;
 
@@ -125,10 +146,10 @@ Error load(Fat &volume, const Fat::Entry &file, uint32_t hot_end, Map map, void 
 
         std::memset(destination, 0, size);
 
-        const volatile uint8_t *verify = destination;
+        const volatile uint8_t *readback = destination;
 
-        for (uint32_t j = 0; j < size; ++j) {
-            if (verify[j]) {
+        for (uint32_t j = 0; verify && j < size; ++j) {
+            if (readback[j]) {
                 image = {};
                 return Error::Memory;
             }

@@ -7,9 +7,11 @@
 #include "boards/h4m/lcd.hpp"
 #include "platform/lpc4320/platform.hpp"
 #include "platform/lpc4320/boot_trace.hpp"
+#include "boards/h4m/audio.hpp"
 #include "storage/fat.hpp"
 #include "storage/app_load.hpp"
 #include "app_abi.hpp"
+#include "platform/lpc4320/m4_payload.hpp"
 #include "app_gui.hpp"
 #include "fonts/fonts.hpp"
 #include "display/display.hpp"
@@ -93,14 +95,32 @@ const char *load_app(const portaos::Fat::Entry &file, char (&message)[32], lacon
         return reinterpret_cast<uint8_t *>(address);
     };
 
-    const auto result = portaos::app::load(volume, file, reinterpret_cast<uintptr_t>(__app_code_start), map, nullptr, image, __kernel_build_id);
+    if (!portaos::dsp_parked())
+        portaos::stop(0xe032);
 
-    // ABI 2 permits execution only after both CRC passes and RAM readback.
+    const auto result = portaos::app::load(volume, file, reinterpret_cast<uintptr_t>(__app_code_start), map, nullptr, image, __kernel_build_id, PORTAOS_APP_VERIFY);
+
+    // Temporary fast mode skips payload CRC/readback; metadata bounds still apply.
 
     switch (result) {
         case portaos::app::Error::None: {
+            struct Launch {
+                const portaos::app::Image &image;
+                bool                       started = false;
+            } launch { image };
+
+            const auto start = [](void *cookie) -> bool {
+                auto &state = *static_cast<Launch *>(cookie);
+
+                if (!portaos::dsp_parked() || !state.image.dsp_entry)
+                    return false;
+
+                state.started = portaos::dsp_start(state.image.dsp_entry, state.image.dsp_stack_begin, state.image.dsp_stack_end);
+                return state.started;
+            };
+
             portaos::AppGui             gui(root, display, app_pump);
-            const portaos::app::Context context { portaos::app::Abi, sizeof(portaos::app::Context), image.stack_begin, image.stack_end, &gui.api(), portaos::m4_ping };
+            const portaos::app::Context context { portaos::app::Abi, sizeof(portaos::app::Context), image.stack_begin, image.stack_end, &gui.api(), portaos::m4_ping, portaos::dsp_status, start, &launch, portaos::audio::prepare, portaos::audio::volume };
             uint32_t                    control, ipsr, psp, msp, mask;
 
             if (!gui.valid())
@@ -125,6 +145,18 @@ const char *load_app(const portaos::Fat::Entry &file, char (&message)[32], lacon
 
             asm volatile("mrs %0, control\n mrs %1, psp\n mrs %2, msp\n mrs %3, primask"
                          : "=r"(returned_control), "=r"(returned_psp), "=r"(returned_msp), "=r"(returned_mask));
+
+            portaos::audio::volume(0);
+
+            if (!portaos::dsp_stop())
+                portaos::stop(0xe033); // Do not free GUI/reload app until M4 parks.
+
+            portaos::audio::shutdown();
+
+            portaos::DspStatus dsp {};
+
+            if (launch.started && (!portaos::dsp_status(&dsp) || dsp.result != 0))
+                return "APP DSP failed";
 
             if (returned_control != control || returned_psp != psp || returned_msp != msp || returned_mask != mask)
                 return "APP context mismatch";
@@ -229,7 +261,7 @@ void service(Browser &browser, lacon::Object &root, lacon::Group &group, portaos
 
     check(display.refresh());
     portaos::lcd::backlight(true);
-    portaos_boot_trace(0);
+    portaos_leds_off();
     scan(*browser);
     check(display.refresh());
     portaos::controls::start();

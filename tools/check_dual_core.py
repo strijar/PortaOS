@@ -28,6 +28,7 @@ for path, cpu, base, size, stack in [(args.m4, 'v7E-M', 0x14000000, 320, 0x20010
         assert elf.named['.ramfunc'][5] == 0
         assert elf.named['.data'][3] == 0x20000000
         elf.build_id()
+        assert Elf(args.m4).build_id() in elf.section_data(elf.named['.text']), 'M0 must bind the resident M4 identity'
         assert 'RITIMER_IRQHandler' in symbols, 'M0 input requires RITIMER; LPC43xx M0 has no SysTick'
         vectors = struct.unpack('<48I', elf.section_data(elf.named['.vectors']))
         assert vectors[16 + 11] == symbols['RITIMER_IRQHandler'][0], 'RITIMER is M0 IRQ11'

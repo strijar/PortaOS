@@ -15,3 +15,15 @@ with tempfile.TemporaryDirectory(prefix='portaos-load-test-') as name:
     candidate = root / 'fixture.app'
     candidate.write_bytes(pack(manifest, root, 0x20008000))
     subprocess.run([sys.argv[1], str(candidate)], check=True)
+    subprocess.run([sys.argv[1], str(candidate), "fast"], check=True)
+    manifest.update(dsp_entry=0x10000001, dsp_stack_begin=0x10088000, dsp_stack_end=0x1008a000)
+    manifest['segments'] += [dict(file='code.bin', address=0x10000000, memory_size=1024, flags=3),
+                             dict(address=0x10080000, memory_size=2048, flags=2)]
+    candidate.write_bytes(pack(manifest, root, 0x20008000))
+    subprocess.run([sys.argv[1], str(candidate)], check=True)
+    subprocess.run([sys.argv[1], str(candidate), "fast"], check=True)
+
+    damaged = bytearray(candidate.read_bytes())
+    damaged[36] ^= 1  # Fast mode deliberately ignores payload CRC.
+    candidate.write_bytes(damaged)
+    subprocess.run([sys.argv[1], str(candidate), "fast"], check=True)

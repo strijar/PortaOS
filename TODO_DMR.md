@@ -7,7 +7,7 @@ HackRF One pre-r6, вывод звука на PortaPack H4M, настройка 
 громкости, отображение CC, SRC, DST и типа вызова. Приложение загружается с SD,
 выходит в браузер и допускает повторный запуск без reset.
 
-Это анализ и план, не выполненный перенос. Основание — локальный Mayhem
+Это план и текущий статус поэтапного переноса. Основание — локальный Mayhem
 `../portapack-mayhem.strijar`, commit `fd78b3b159f108d866931038dfdb2c6832ea447f`
 (рабочее дерево чистое), и текущий PortaOS с Lacon `2aea2b8`.
 В каталоге build Mayhem готовых DMR ELF/MAP не найдено: ниже отделены
@@ -19,13 +19,12 @@ M4 — DSP/вокодер, рабочий профиль обоих ядер —
 а не запасным вариантом после неудачи. Это новое указание владельца заменяет
 прежнее ограничение не запускать M0/не разрабатывать IPC для этого этапа.
 Текущая сборка переносит GUI на M0 и задаёт 200 MHz; владелец подтвердил
-ввод, hello, M4 link OK, Exit 42 и повторный запуск. M4 пока обслуживает
-только boot/ping.
+ввод, hello, M4 link OK, Exit 42 и повторный запуск. M4 теперь загружает реальный AMBE payload; проверка новой сборки на устройстве ещё не выполнена.
 
 Без RTOS и RF TX. Не переносить PRALINE/r9, весь Mayhem HAL, систему приложений
 или его GUI. Использовать Lacon на M0. Существующий прямой C++ API сохраняется
 между M0 GUI-приложением и M0 библиотеками; межъядерная связь — отдельный
-минимальный протокол. Код DMR пока не импортирован.
+минимальный протокол. Первый decoder/FEC импортирован, происхождение — [SOURCES.md](apps/dmr_voice/SOURCES.md).
 
 DMR Voice хорошо проверит память и непрерывную обработку, но его успех не
 доказывает автоматически пригодность платформы для всех будущих приложений.
@@ -312,15 +311,17 @@ DMR в одном `apps/dmr_voice/`. Без отдельных постоянн�
 - [x] Перенести Lacon, LCD/input, тему/fonts, SD/FAT и браузер на M0.
   Убрать M4-only profiling/FPU assumptions из M0 пути. RF TX выключен.
 - [x] Реализован boot ready/ping с sequence, CPUID и таймаутом для hello.
-- [ ] Ввести IPC start/stop/park для реального M4 payload и generation; определить
-  владельцев clocks, GPIO/control latch, GPDMA/I2S и ошибок.
+- [x] IPC start/stop/park с generation для реального M4 payload; таймаут фатален.
+  Владение и текущий запрет DSP IRQ/DMA описаны в [контракте](apps/dmr_voice/CONTAINER.md).
+  Владение GPDMA/I2S будет реализовано на этапе звука.
 - [x] ABI оставлен **2** по указанию владельца, hello и C++ exports перенесены
   на M0; старая карта и build-id отклоняются до mapping.
-- [ ] Добавить optional M4 DSP payload в единый `.app` вместе с первым
-  реальным DSP-кодом. Текущий v1 содержит только M0 segments.
+- [x] Единый `.app` v2: M0 GUI и optional M4 payload, при этом ABI остаётся 2.
+  Build-id M0 транзитивно привязывает приложение к resident M4.
 - [x] Проверены ISA/ABI ELF, векторы/entry, границы банков, PSP bridge,
   импорты и отказ при неверной карте/build-id.
-- [ ] Проверить Stop и отсутствие DSP app pointers после него, когда появится payload.
+- [x] QEMU: реальный payload/PSP bridge, Stop, отмена и повторный вход;
+  resident очищает app entry/stack перед park. Аппаратный mailbox/Exit ещё не проверен.
 - [x] Владелец подтвердил M0 GUI/ввод, hello с M4 link OK, Exit 42 и
   повторный запуск. Hello проверяет CPUID и реальный ответ M4. Отдельный
   Rescan в новой сборке не подтверждён; дополнительных замеров не требуется.
@@ -329,15 +330,17 @@ DMR в одном `apps/dmr_voice/`. Без отдельных постоянн�
 
 ### 1. Вокодер и память реального приложения
 
-- [ ] Создать M0 GUI-часть DMR app с Lacon-экраном и Exit, а в M4-часть включить
+- [x] Создать M0 GUI-часть DMR app с Lacon-экраном и Exit, а в M4-часть включить
   decoder wrapper, две ASM единицы, initial state и AMBE FEC с notices. Подключить к общей сборке.
-- [ ] Подать небольшой фиксированный набор открытых AMBE frames; проверить
+- [x] Подать фиксированные channel frames из локальных записей; проверить
   PCM против reference на той же последовательности reset/decode. FEC проверить
-  отдельно на корректных/повреждённых frames; произвольные биты не доказательство речи.
-- [ ] Проверить фактический linked footprint, undefined symbols, relocations,
+  отдельно на корректных/повреждённых frames. Все 960 PCM samples совпали с
+  исходным Mayhem, включая повторный reset. Независимая проверка речи/privacy
+  для этих fixtures отсутствует; успешный RF/звук этим не доказан.
+- [x] Проверить фактический linked footprint, undefined symbols, relocations,
   `.data/.bss` и PSP. Векторы/стартуп Mayhem не включать. Не менять алгоритм
   decoder одновременно с первым переносом.
-- [ ] Убедиться, что повторный вход сбрасывает decoder state, а Exit возвращает
+- [x] Убедиться, что повторный вход сбрасывает decoder state, а Exit возвращает
   браузер. На этом шаге допустим результат PCM/checksum без аудиодрайвера.
 
 Результат: тяжёлая ARM-зависимость реально работает внутри `.app`, а не только
@@ -345,20 +348,78 @@ DMR в одном `apps/dmr_voice/`. Без отдельных постоянн�
 
 ### 2. Звук: AMBE → PCM → H4M
 
-- [ ] Добавить недостающие M0 codec control и M4 I2S/GPDMA output services,
-  определить кодек; I2C/clocks уже подготовлены этапом 0.
-- [ ] Подключить M4 PCM ring/interpolation/gain к I2S output 24 kHz;
-  предварительная проверка PCM/тишины — часть этого шага, не отдельный проект.
-- [ ] Воспроизвести тот же речевой набор; volume, mute и Exit работают,
-  underrun даёт тишину, DMA error — явную ошибку, повторный запуск возможен.
+Тон и короткий PCM аппаратно подтверждены владельцем после исправлений
+DMA burst и SCU pinmux. Текущая сборка переходит к непрерывному образцу
+178 кадров / 3,56 s из локального `mbelib-testing/sample.amb`. Его PCM
+побитно совпадает с исходным Mayhem; WAV для сравнения создан в build/dmr_oracle.
+На M4 работает очередь из трёх PCM-блоков по 60 ms. Конечная ссылка DMA ведёт
+на нулевой блок: при опоздании producer звучит тишина, возврат содержит underrun.
+Это первый конечный поток без RF, не полная RX-очередь будущего радиотракта.
+
+- [x] M0 codec control и M4 I2S/GPDMA output services, probe/volume/mute.
+- [x] M4 streaming PCM/gain/interpolation → I2S stereo 24 kHz; программные
+  проверки окончания, underrun/timeout/error/cancel и повторного запуска.
+- [x] Владелец подтвердил звук без прерываний, правильный темп, повторный
+  запуск и Exit во время речи без зависания.
+- [x] Исправлен возврат `-5` при обычном Exit до окончания речи: теперь `42`.
+  Ошибки кодека/PCM/DSP сохраняются; сборка и 20 host-тестов проходят.
+- [x] Владелец подтвердил исправленный Exit `42` на устройстве.
+- [ ] Mute, Replay и hello после потокового DMR отдельно не подтверждены.
+  Сравнение разборчивости с WAV не заявлено.
 
 Результат: слышимая речь из DMR app без RF. Уже проверены вокодер, память,
 аудиотракт и жизненный цикл приложения.
 
 ### 3. PHY и DMR-протокол без аппаратной неопределённости
 
-- [ ] Подключить три decimators, PHY, burst/LC и call info; отделить C allocation
-  hooks от ChibiOS. Все большие state/buffers принадлежат приложению.
+Первый участок реализован отдельно от рабочего audio app:
+
+- [x] PHY на 19,2 kHz: discriminator, matched filter, sync/timing и burst.
+  Только нужные C-модули Mayhem, без RTOS/heap: `dmr_phy_rx_init` принимает
+  выровненное caller-owned storage (3608 B на M4, 3640 B на host).
+- [x] Два реальных HackRF fixture: bursts побитно совпадают с исходным Mayhem
+  и JSON, извлечённые channel frames — с существующим FEC/PCM oracle.
+- [x] Host: блоки 1/129/257 samples, reset/reacquisition, NaN/Inf разрыв,
+  тишина, недостаточный/невыровненный storage. M4 QEMU: оба fixture,
+  reset/restart, сброс незавершённого burst.
+
+`python3.11 tools/test_dmr_phy.py` использует локальный libdmr frontend только
+на host: исходные записи имеют Fs 2 MHz и offset +18,75 kHz. Это **не**
+проверка трёх Mayhem decimator-ов с входом 2,4576 MHz (для них теперь есть
+отдельный `tools/test_dmr_frontend.py`). CF32 19,2 kHz создаётся
+в build, не включается в firmware. Полный этап ниже ещё не завершён.
+
+- [x] Три decimator-а: фиксированный `Frontend`, 128 IQ8 при 2,4576 MHz →
+  один IQ16 при 19,2 kHz. Fs/4 down, прежние taps/округление/насыщение,
+  state 352 B без heap. M4 SMLALD и host scalar совпадают с исходным Mayhem.
+- [x] `tools/test_dmr_frontend.py`: нули, PRNG, rails, Fs/4, impulse, повторный
+  reset того же объекта; две реальные записи пересчитаны на входную частоту
+  frontend, выход совпал с Mayhem на M4, оба PHY bursts побитно сохранены.
+- [x] Full LC/embedded LC из Mayhem и CallInfo с caller-owned state 176 B:
+  CC/SRC/DST, group/private, phase selection, EMB privacy, timeout 0,5 s.
+  Старые ID очищаются при ошибках, смене CC, пропуске burst и reset.
+- [x] `tools/test_dmr_call.py`: host + исходные Mayhem C decoders + M4 QEMU;
+  header/terminator, embedded/коррекция, чужой slot, таймаут/переполнение
+  elapsed, reset/повтор, пропуск/дубликат, небольшой timing drift, CRC/QR
+  ошибки, неподдержанный LC и EMB privacy. Тестовые LC сгенерированы локальным
+  libdmr; дополнительно проверены известные center words из test_embedded.c.
+- [x] Компоненты объединены в M4 app: code 84520 B из 96 KiB,
+  data+bss 25336 B из 32 KiB, PSP 8192 B отдельно. Constructor/heap не нужны:
+  Pipeline создаётся placement-new в BSS; PHY получает его storage.
+- [x] На устройстве app проверяет PRNG frontend и заранее включённые 1536 IQ16
+  samples → один burst/3 AMBE/480 PCM. Затем идёт прежняя речь 3,56 s.
+  IQ PCM проверяется checksum, не выводится в динамик.
+- [x] M4 QEMU читает два полных производных IQ8-потока через semihosting:
+  frontend → PHY → CallInfo → FEC → vocoder совпадает с прямыми channel frames.
+  Проверены pending PCM reset/privacy/FEC/gap/timeout/overflow, чужой slot,
+  LC/terminator; отмена в IQ self-test, повтор и 8 KiB PSP с guard.
+- [x] Владелец подтвердил работу обновлённого app на устройстве.
+- [ ] Непрерывная обработка RF/IQ одновременно с DMA, flush уже опубликованных
+  DMA блоков при retune/privacy и корректная остановка RX — этап интеграции RX.
+
+Ограничения LC-переноса: Full LC BPTC извлекает биты без исправления ошибок,
+затем проверяется RS; privacy пока распознаётся по EMB-флагу. PI header/service
+options и применение privacy к реальной PCM-очереди ещё не реализованы.
 - [ ] На host прогнать известную IQ-запись через те же алгоритмы, сверить bursts,
   CC/SRC/DST и PCM с reference. На M4 использовать ограниченный заранее
   загруженный фрагмент для проверки float/SIMD и объединённого RAM layout.
@@ -371,6 +432,20 @@ DMR в одном `apps/dmr_voice/`. Без отдельных постоянн�
 Последовательное чтение низкоскоростных AMBE frames возможно, но не заменяет RF RX.
 
 ### 4. Реальный RX и обслуживание потока
+
+Подготовлен resident-механизм обслуживания/flush, RF пока не включён:
+
+- [x] AudioService вызывается между DMA polls и до/после fill. При нём SysTick
+  будит WFI через 1 ms; это кооперативный сервис, не гарантия RX deadline.
+- [x] AudioFlush=2 возвращается после mute/halt/quiesce и очистки всех PCM
+  буферов; при stuck DMA сохраняется ownership и запрещён park/reuse.
+  Callback не имеет права менять опубликованные DMA buffers.
+- [x] QEMU: flush до prefill, после первого fill, во время вывода и после
+  refill; restart, callback failure/invalid action, Stop priority, slow-service
+  underrun. DMR содержит тихий hardware self-test до обычной речи.
+- [x] Владелец подтвердил новую сборку: «работает без изменений». Сам сервис
+  пока обслуживает только self-test; RX producer и связь с privacy/retune впереди.
+
 
 - [ ] Добавить аппаратные RX-службы по pre-r6 reference: питание, clocks,
   RF tuning/gain/LPF, согласованные Fs/4 и IQ inversion, проверка CPLD prerequisite.
@@ -418,9 +493,10 @@ Copyright (C) 2026 Belousov Oleg aka R1CBU, GPL-2.0-or-later; общие час�
 Linker содержит Apache-2.0 notices ChibiOS/Jared Boone. При переносе каждого
 файла сохранить его notices и записать commit/path в licenses/документации.
 Наличие заголовка в ASM не заменяет фиксацию происхождения включённых таблиц.
-Общую лицензию PortaOS этим документом не выбирать. Никакой код пока не скопирован.
+Общую лицензию PortaOS этим документом не выбирать. Фактически перенесённые
+файлы и изменения — [SOURCES.md](apps/dmr_voice/SOURCES.md).
 
-Известные неопределённости: фактический размер и скорость слинкованного DMR в
+Известные неопределённости: размер полного RF/PHY/audio тракта и скорость DMR в
 PortaOS, конкретный кодек H4M, требуемое состояние HackRF CPLD, GPDMA-доступ
 к выбранным буферам, реальные размеры M0-кода/данных и контексты обслуживания
 RX/вокодера на M4. Разделение M0 GUI / M4 DSP и 200 MHz уже выбраны владельцем;
@@ -479,20 +555,66 @@ RX/вокодера на M4. Разделение M0 GUI / M4 DSP и 200 MHz у�
 
 ## Статус этой итерации
 
-M0 GUI/loader/hello и M4 boot/ping с профилем 200 MHz подтверждены владельцем:
-ввод работает, hello показывает M4 link OK, возвращает 42 и запускается повторно.
-ABI 2 без совместимости. DMR Voice, M4 payload и DSP start/stop ещё не реализованы;
-полностью завершённой DMR инфраструктурой этот этап не считается.
+Первый `build/apps/dmr_voice.app` готов для проверки на устройстве: M0 Lacon
+экран/Exit, M4 настоящий decoder/FEC, 6 channel frames → 960 PCM samples,
+FNV `77fd6bad`. Без RF и аудио. ABI 2, контейнер v2; нужно обновить и прошивку,
+и hello.app/DMR app. На предыдущей прошивке эти apps не запускаются.
 
-Текущая карта: AHB0 M0 kernel, AHB1 M0 app, ETB low 8 KiB app PSP,
-ETB upper 8 KiB mailbox/M4 resident; SRAM0/SRAM1 предназначены DSP
-после временного boot-кода/стека. GUI исполняется из Flash.
-BIN 130208 B, ELF M0/M4 186440/11732 B, hello.app 1512 B.
-18 host-тестов, проверки ELF/сборки и RITIMER IRQ11 проходят.
-Команды сборки/DFU, секции и reference — [BRINGUP.md](BRINGUP.md).
+BIN 131040 B, ELF M0/M4 186888/12100 B, hello.app 1524 B,
+dmr_voice.app 65192 B. M4 payload: code/rodata 64136 B, BSS 2048 B, PSP 8192 B;
+M0 app code 944 B, PSP 8192 B; GUI объекты используют общий M0 heap.
+19 host-тестов проходят; QEMU сравнивает PCM с исходным Mayhem и проверяет
+повторный вызов payload через M4 PSP bridge. LED stage-пробы штатного boot
+удалены, индикация фатальных ошибок сохранена для работы без отладчика.
+Lacon и Mayhem не изменены. Команды, банки и файлы — [BRINGUP.md](BRINGUP.md#dmr-voice-первый-m4-payload).
 
-Следующий минимальный шаг: реальный M4 payload для DMR, загрузка вместе
-с M0 частью `.app`, start/ready/stop/park с безопасным повторным запуском.
-Первый payload — AMBE decoder с фиксированными frames; без RF и аудио
-до проверки декодера. Временную LED-диагностику удалить в следующей кодовой
-итерации; сейчас проверенные аппаратно бинарники не пересобирались.
+Следующий минимальный шаг: на устройстве открыть DMR → `M4 AMBE: PCM OK`,
+Exit → `APP returned 42`, повторный DMR, затем hello → `M4 link OK`.
+Этот аппаратный результат пока **не подтверждён**. После него — этап 2,
+определение кодека и I2S output; для проверки разборчивой речи нужен более
+длинный непрерывный подтверждённый речевой набор.
+
+
+### Уточнение после аппаратной проверки
+
+Владелец подтвердил ожидаемый результат DMR, Exit/restart и hello, но сообщил
+15 секунд до окна DMR. По его запросу текущая сборка использует
+`PORTAOS_APP_VERIFY=OFF`: один проход без CRC payload/readback RAM; metadata,
+карта и build-id проверяются. Также устранено повторное чтение одного сектора
+FAT при запросах по 128 B. 19 host-тестов проходят для полной и быстрой загрузки.
+Время новой сборки на устройстве ещё не подтверждено.
+
+
+Владелец подтвердил загрузку за 2 секунды, но заметил медленную отрисовку DMR.
+По его следующему запросу Start M4 перенесён после первой синхронной отрисовки
+окна; callback/cookie принадлежат загрузчику, Stop/park остаётся его обязанностью.
+После decode M4 ждёт WFE/SEV вместо непрерывного опроса resident Flash.
+Host-тест проверяет порядок refresh → Start и отсутствие Start при ошибке flush.
+Первый показ/Exit с новым ожиданием на железе пока не проверены.
+
+
+### Исправление Exit после WFE
+
+Владелец сообщил: загрузка по-прежнему 2 секунды, Exit зависает с семью
+RX-вспышками. WFE заменён на WFI по действующему resident-контракту IRQ1
+(enabled, PRIMASK=1). Start latch/pending очищается до ACK запуска.
+QEMU проходит pending-IRQ Stop/reset/повторный вход, но не воспроизводит
+аппаратный сбой WFE; исправление на устройстве пока не подтверждено.
+
+
+### Аппаратное подтверждение WFI
+
+Владелец подтвердил: всё работает, Exit и повторный запуск проходят,
+зависаний нет. Проверка первого decoder/FEC payload на устройстве завершена
+в этом объёме. Следующий минимальный шаг — этап 2: определить аудиокодек H4M
+и подключить I2S output; RF пока не подключать.
+
+
+### Текущая проверка аудио
+
+Обновить firmware и оба apps, открыть DMR. Ожидается WM8731 или AK4951 / 24 kHz,
+короткий тон 1 кГц, затем тихий AMBE-фрагмент; `M4 AMBE: PCM OK` и
+`Playback complete`. Громкость 0 — mute, Replay повторяет тест. Проверить Exit
+и повторный вход. Это аппаратная проверка аудиотракта, не приём RF/разборчивой речи.
+20 host-тестов и QEMU проходят, фактического подтверждения звука пока нет.
+Размеры и команды — последняя секция BRINGUP.md.

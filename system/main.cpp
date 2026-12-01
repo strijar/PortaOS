@@ -1,6 +1,5 @@
 #include "boards/h4m/lcd.hpp"
 #include "platform/lpc4320/platform.hpp"
-#include "platform/lpc4320/boot_trace.hpp"
 
 #if PORTAOS_INPUT
 #include "input_test.hpp"
@@ -101,7 +100,6 @@ extern "C" int app_main() {
     if (!portaos::platform_init())
         portaos::stop(0xe001);
 
-    portaos_boot_trace(7);
     portaos_status = 2;
 
     if (!portaos::lcd::init())

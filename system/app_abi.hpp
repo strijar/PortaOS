@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include "dsp_abi.hpp"
 
 namespace lacon {
 
@@ -38,9 +39,15 @@ struct Context {
     uint32_t   abi, size, stack_begin, stack_end;
     const Gui *gui;
     bool       (*m4_ping)(uint32_t);
+    bool       (*dsp_status)(portaos::DspStatus *);
+    // Call after the first successful GUI pump; repeat only after M4 parks.
+    bool    (*dsp_start)(void *);
+    void   *dsp_cookie;
+    int32_t (*audio_prepare)();
+    bool    (*audio_volume)(uint32_t level);
 };
 
-static_assert(sizeof(Context) == 16 + 2 * sizeof(void *));
+static_assert(sizeof(Context) == 16 + 7 * sizeof(void *));
 
 // Declare after objects borrowed by widgets: cleanup then precedes their death.
 
