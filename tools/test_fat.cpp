@@ -14,6 +14,7 @@ struct Disk {
     uint32_t                   size = 0;
     unsigned                   reads = 0;
     bool                       io_error = false;
+    uint32_t                   fail_sector = UINT32_MAX;
 };
 void w16(uint8_t *p, uint16_t n) {
     p[0] = n;
@@ -30,7 +31,7 @@ bool read(void *context, uint32_t block, uint8_t *out) {
 
     assert(block < disk.size);
     ++disk.reads;
-    if (disk.io_error)
+    if (disk.io_error || block == disk.fail_sector)
         return false;
 
     const auto found = disk.data.find(block);
@@ -90,9 +91,153 @@ Disk image(bool fat32, uint32_t base = 0) {
     return disk;
 }
 
+void files() {
+    using Fat = portaos::Fat;
+
+    for (bool fat32 : { false, true }) {
+        for (uint32_t base : { 0u, 2048u }) {
+            for (unsigned spc : { 1u, 2u }) {
+                auto           disk = image(fat32, base);
+                const uint32_t total = (fat32 ? 70000u : 5000u) * spc;
+                const uint32_t data = base + (fat32 ? 601 : 23);
+                const uint32_t bytes = spc * 512;
+                const uint32_t eoc = fat32 ? 0x0fffffffu : 0xffffu;
+                auto           link = [&](uint32_t cluster, uint32_t value) {
+                    const uint32_t offset = cluster * (fat32 ? 4 : 2);
+                    auto          *p = disk.data[base + 1 + offset / 512].data() + offset % 512;
+
+                    if (fat32)
+                        w32(p, value);
+                    else
+                        w16(p, value);
+                };
+
+                disk.size = base + total;
+                disk.data[base][13] = spc;
+                w32(disk.data[base].data() + 32, total);
+                if (base)
+                    w32(disk.data[0].data() + 458, total);
+
+                // Fragmented chain crosses a FAT sector boundary too.
+                const uint32_t chain[] = { 4, 300, 6 };
+                std::string    expected;
+
+                for (unsigned c = 0; c < 3; ++c) {
+                    link(chain[c], c == 2 ? eoc : chain[c + 1]);
+                    for (unsigned j = 0; j < bytes; ++j) {
+                        const uint8_t value = uint8_t((c * bytes + j) * 17 + 3);
+
+                        disk.data[data + (chain[c] - 2) * spc + j / 512][j % 512] = value;
+                        expected += char(value);
+                    }
+                }
+
+                Fat                       fat(read, &disk, disk.size);
+                Fat::Entry                entry;
+                size_t                    count = 99;
+                std::array<uint8_t, 4096> output;
+
+                assert(!fat.open(entry));
+                assert(fat.mount());
+                entry.cluster = 4;
+                entry.size = bytes * 2 + 37;
+                expected.resize(entry.size);
+
+                for (size_t chunk : { size_t(1), size_t(511), size_t(512), size_t(777), size_t(4096) }) {
+                    std::string actual;
+
+                    assert(fat.open(entry));
+                    assert(fat.read(nullptr, 0, count) && count == 0);
+
+                    do {
+                        output.fill(0xcc);
+                        assert(fat.read(output.data(), chunk, count));
+                        assert(count <= chunk && output[count] == 0xcc);
+                        actual.append(reinterpret_cast<const char *>(output.data()), count);
+                    } while (count);
+                    assert(actual == expected);
+
+                    const unsigned reads = disk.reads;
+
+                    assert(fat.read(output.data(), 1, count) && !count && disk.reads == reads);
+                }
+
+                // Directory reads share the sector buffer but not the file cursor.
+                Fat::Entry listed;
+                size_t     listed_count;
+                bool       more;
+
+                assert(fat.open(entry));
+                assert(fat.read(output.data(), 13, count) && count == 13);
+                assert(fat.list(0, &listed, 1, listed_count, more));
+                assert(fat.read(output.data(), 23, count) && count == 23);
+                assert(std::memcmp(output.data(), expected.data() + 13, 23) == 0);
+
+                // Exact cluster EOF and invalid/empty entries.
+                link(4, eoc);
+                entry.size = bytes;
+                assert(fat.open(entry));
+                assert(fat.read(output.data(), output.size(), count) && count == bytes);
+                entry.size = 0;
+                assert(!fat.open(entry) && fat.error() == Fat::Error::Chain);
+                entry.cluster = 0;
+                assert(fat.open(entry) && fat.read(output.data(), 1, count) && !count);
+                entry.directory = true;
+                assert(!fat.open(entry) && fat.error() == Fat::Error::Invalid);
+                entry.directory = false;
+                entry.size = 1;
+                assert(!fat.open(entry));
+                entry.cluster = UINT32_MAX;
+                assert(!fat.open(entry));
+                entry.cluster = 4;
+                entry.size = UINT32_MAX;
+                assert(!fat.open(entry));
+
+                // Short, excess, cyclic, free, reserved, bad and out-of-range links.
+                entry.size = bytes * 2 + 37;
+                for (uint32_t value : { 0u, 1u, eoc, eoc - 8, eoc - 15, 4u, fat32 ? 100000u : 6000u }) {
+                    link(4, value);
+                    assert(!fat.open(entry) && fat.error() == Fat::Error::Chain);
+                }
+                link(4, 300);
+                link(300, 4);
+                assert(!fat.open(entry) && fat.error() == Fat::Error::Chain);
+                link(300, 6);
+                link(6, 7);
+                assert(!fat.open(entry) && fat.error() == Fat::Error::Chain);
+                link(6, eoc);
+
+                disk.fail_sector = base + 1;
+                assert(!fat.open(entry) && fat.error() == Fat::Error::Io);
+                disk.fail_sector = UINT32_MAX;
+                assert(fat.open(entry));
+                disk.fail_sector = data + (300 - 2) * spc;
+                assert(!fat.read(output.data(), output.size(), count));
+                assert(count == bytes && fat.error() == Fat::Error::Io);
+                assert(!fat.read(output.data(), 1, count) && !count);
+                disk.fail_sector = UINT32_MAX;
+                assert(fat.open(entry));
+                disk.fail_sector = base + 1;
+                assert(!fat.read(output.data(), output.size(), count));
+                assert(count == bytes && fat.error() == Fat::Error::Io);
+                disk.fail_sector = UINT32_MAX;
+                assert(fat.open(entry));
+                assert(!fat.read(nullptr, 1, count) && !count);
+                assert(fat.open(entry));
+                fat.close();
+                assert(!fat.read(output.data(), 1, count));
+                assert(fat.open(entry) && fat.mount());
+                assert(!fat.read(output.data(), 1, count));
+            }
+        }
+    }
+}
+
 }
 
 int main() {
+    files();
+
     using Fat = portaos::Fat;
     Fat::Entry entries[8];
     size_t     count;

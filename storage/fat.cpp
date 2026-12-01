@@ -1,5 +1,6 @@
 // Read-only FAT layout implementation. Format references: Microsoft FAT spec;
 // local Mayhem FatFs R0.12c ff.c BPB offsets/get_fat/find_volume (no code copied).
+
 #include "fat.hpp"
 #include <cstring>
 
@@ -21,6 +22,7 @@ bool signature(const uint8_t *p) noexcept {
 
 // FAT LFN layout reference: Mayhem FatFs pick_lfn/dir_read/sum_sfn.
 // Independent read-only implementation; non-ASCII names use their short alias.
+
 class LongName {
   public:
     void reset() noexcept {
@@ -76,8 +78,10 @@ class LongName {
                     return false;
             } else if (!c) {
                 // A terminator belongs only to the last part.
+
                 if (i < units_ - 13)
                     return false;
+
                 ended = true;
             } else {
                 if (length == 255 || c < 32 || c >= 127 || std::strchr("\"*/:<>?\\|", int(c)))
@@ -91,6 +95,7 @@ class LongName {
 
         for (unsigned i = 0; i < length; ++i)
             out[i] = char(text_[i]);
+
         out[length] = 0;
         return true;
     }
@@ -115,6 +120,7 @@ bool Fat::fail(Error error) noexcept {
 bool Fat::load(uint32_t sector) noexcept {
     if (sector >= sectors_)
         return fail(Error::Invalid);
+
     return (reader_ && reader_(context_, sector, buffer_)) || fail(Error::Io);
 }
 
@@ -138,10 +144,12 @@ bool Fat::boot(uint32_t base, uint32_t available) noexcept {
         return fail(Error::Invalid);
 
     clusters_ = (total - uint32_t(overhead)) / spc;
+
     if (clusters_ < 4085)
         return fail(Error::Unsupported); // FAT12 is outside this iteration.
 
     fat32_ = clusters_ >= 65525;
+
     if (clusters_ >= 0x0ffffff5u || uint64_t(clusters_ + 2) * (fat32_ ? 4 : 2) > uint64_t(fat_size) * 512)
         return fail(Error::Invalid);
 
@@ -157,25 +165,32 @@ bool Fat::boot(uint32_t base, uint32_t available) noexcept {
     }
 
     root_ = fat32_ ? u32(buffer_ + 44) : base + reserved + fats * fat_size;
+
     if (fat32_ && (root_ < 2 || root_ >= clusters_ + 2))
         return fail(Error::Invalid);
+
     fat_ = base + reserved + active * fat_size;
     data_ = base + uint32_t(overhead);
     cluster_sectors_ = uint8_t(spc);
     root_entries_ = roots;
     mounted_ = true;
+
     return true;
 }
 
 bool Fat::mount() noexcept {
+    close();
     mounted_ = false;
     error_ = Error::None;
+
     if (!load(0))
         return false;
 
     if (!signature(buffer_))
         return fail(Error::Unsupported);
+
     // A boot sector requires both a valid jump and 512-byte BPB sector size.
+
     if ((buffer_[0] == 0xeb || buffer_[0] == 0xe9) && u16(buffer_ + 11) == 512)
         return boot(0, sectors_);
 
@@ -220,6 +235,7 @@ bool Fat::list(uint32_t skip, Entry *entries, size_t capacity, size_t &count, bo
     count = 0;
     more = false;
     error_ = Error::None;
+
     if (!mounted_ || !entries || !capacity)
         return fail(Error::Invalid);
 
@@ -256,10 +272,12 @@ bool Fat::list(uint32_t skip, Entry *entries, size_t capacity, size_t &count, bo
                     long_name.reset();
                     continue;
                 }
+
                 if (p[11] == 15) {
                     long_name.part(p);
                     continue;
                 }
+
                 if (p[0] == '.' || (p[11] & 8) || seen++ < skip) {
                     long_name.reset();
                     continue;
@@ -274,6 +292,7 @@ bool Fat::list(uint32_t skip, Entry *entries, size_t capacity, size_t &count, bo
                 unsigned out = 0;
 
                 entry = {};
+
                 for (unsigned i = 0; i < 11; ++i) {
                     if (p[i] == ' ')
                         continue;
@@ -285,8 +304,10 @@ bool Fat::list(uint32_t skip, Entry *entries, size_t capacity, size_t &count, bo
 
                     if (c >= 'A' && c <= 'Z' && (p[12] & (i < 8 ? 8 : 16)))
                         c += 'a' - 'A';
+
                     entry.name[out++] = c >= 32 && c < 127 ? char(c) : '?';
                 }
+
                 long_name.copy(p, entry.name);
                 long_name.reset();
                 entry.size = u32(p + 28);
@@ -294,6 +315,7 @@ bool Fat::list(uint32_t skip, Entry *entries, size_t capacity, size_t &count, bo
                 entry.directory = (p[11] & 16) != 0;
             }
         }
+
         if (fixed_root)
             return true;
 
@@ -306,6 +328,98 @@ bool Fat::list(uint32_t skip, Entry *entries, size_t capacity, size_t &count, bo
         if (!cluster)
             return true;
     }
+}
+
+void Fat::close() noexcept {
+    file_open_ = false;
+    file_cluster_ = file_remaining_ = file_offset_ = 0;
+}
+
+bool Fat::open(const Entry &entry) noexcept {
+    close();
+    error_ = Error::None;
+
+    if (!mounted_ || entry.directory)
+        return fail(Error::Invalid);
+
+    const uint32_t bytes = uint32_t(cluster_sectors_) * 512;
+    const uint32_t required = entry.size ? (entry.size - 1) / bytes + 1 : 0;
+    uint32_t       cluster = entry.cluster;
+
+    if (required > clusters_ || (!required && cluster))
+        return fail(Error::Chain);
+
+    // Walking exactly the required number and requiring EOC also rejects cycles
+    // without retaining a cluster list. No data bytes are exposed before this.
+
+    for (uint32_t i = 0; i < required; ++i) {
+        if (cluster < 2 || cluster >= clusters_ + 2 ||
+            cluster >= (fat32_ ? 0x0ffffff0u : 0xfff0u))
+            return fail(Error::Chain);
+
+        if (!next(cluster))
+            return false;
+    }
+
+    if (cluster)
+        return fail(Error::Chain);
+
+    file_cluster_ = entry.cluster;
+    file_remaining_ = entry.size;
+    file_open_ = true;
+
+    return true;
+}
+
+bool Fat::read(void *destination, size_t capacity, size_t &count) noexcept {
+    count = 0;
+    error_ = Error::None;
+
+    if (!file_open_ || (!destination && capacity)) {
+        close();
+        return fail(Error::Invalid);
+    }
+
+    auto          *out = static_cast<uint8_t *>(destination);
+    const uint32_t bytes = uint32_t(cluster_sectors_) * 512;
+
+    while (count < capacity && file_remaining_) {
+        if (file_offset_ == bytes) {
+            if (!next(file_cluster_)) {
+                close();
+                return false;
+            }
+
+            if (!file_cluster_) {
+                close();
+                return fail(Error::Chain);
+            }
+
+            file_offset_ = 0;
+        }
+
+        const uint32_t sector = data_ + (file_cluster_ - 2) * cluster_sectors_ + file_offset_ / 512;
+        const uint32_t offset = file_offset_ % 512;
+        size_t         length = 512 - offset;
+
+        if (length > capacity - count)
+            length = capacity - count;
+
+        if (length > file_remaining_)
+            length = file_remaining_;
+
+        if (!load(sector)) {
+            close();
+            return false;
+        }
+
+        std::memcpy(out + count, buffer_ + offset, length);
+        count += length;
+        file_offset_ += length;
+        file_remaining_ -= length;
+    }
+
+    return true;
 }
 
 const char *Fat::error_text() const noexcept {

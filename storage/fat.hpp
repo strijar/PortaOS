@@ -5,9 +5,10 @@
 
 namespace portaos {
 
-// Read-only FAT16/FAT32 directories. One sector buffer, ASCII long names with 8.3 fallback.
+// Read-only FAT16/FAT32 directories and sequential files. One sector buffer, ASCII long names with 8.3 fallback.
 // Supports a superfloppy or the first FAT primary partition in an MBR.
 // No disk writes, exFAT, GPT, file execution.
+
 class Fat {
   public:
     using Reader = bool (*)(void *, uint32_t, uint8_t *);
@@ -26,12 +27,29 @@ class Fat {
 
     Fat(Reader reader, void *context, uint32_t sectors) noexcept;
     bool mount() noexcept;
+
     // directory=0 selects the root; otherwise it is a directory start cluster.
-    bool  list(uint32_t skip, Entry *entries, size_t capacity, size_t &count, bool &more, uint32_t directory = 0) noexcept;
+
+    bool list(uint32_t skip, Entry *entries, size_t capacity, size_t &count, bool &more, uint32_t directory = 0) noexcept;
+
+    // One file per volume; open/mount invalidate the previous cursor.
+    // Strict chain validation at open, including EOC after the last cluster.
+
+    bool open(const Entry &entry) noexcept;
+
+    // EOF: true with count=0. On failure count is the valid prefix copied;
+    // the cursor is closed. nullptr is allowed only with capacity=0.
+    // Media must remain unchanged between open and reads. No seek or writes.
+
+    bool  read(void *destination, size_t capacity, size_t &count) noexcept;
+    void  close() noexcept;
+
     Error error() const noexcept {
         return error_;
     }
+
     const char *error_text() const noexcept;
+
     bool        fat32() const noexcept {
         return fat32_;
     }
@@ -41,6 +59,7 @@ class Fat {
     bool     boot(uint32_t base, uint32_t available) noexcept;
     bool     next(uint32_t &cluster) noexcept;
     bool     fail(Error error) noexcept;
+
     Reader   reader_;
     void    *context_;
     uint32_t sectors_;
@@ -49,6 +68,8 @@ class Fat {
     uint8_t  cluster_sectors_ = 0;
     bool     fat32_ = false, mounted_ = false;
     Error    error_ = Error::None;
+    uint32_t file_cluster_ = 0, file_remaining_ = 0, file_offset_ = 0;
+    bool     file_open_ = false;
 };
 
 }
