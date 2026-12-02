@@ -19,11 +19,14 @@
  * Boston, MA 02110-1301, USA.
  */
 
+// Behaviour ported from Mayhem proc_dmr_voice.cpp and dmr/voice_output.cpp,
+// fd78b3b159f108d866931038dfdb2c6832ea447f. Storage and locking are PortaOS.
 #include "pipeline.hpp"
 #include "ambe_fec.h"
 #include "vocoder/decoder.hpp"
 #include "platform/lpc4320/interrupts.hpp"
 #include <cstring>
+#include <new>
 
 extern "C" {
 #include "phy/include/dmr/voice.h"
@@ -31,35 +34,66 @@ extern "C" {
 
 namespace portaos::dmr {
 
+namespace {
+
+constexpr unsigned SampleRate = 2457600;
+alignas(Pipeline) uint8_t pipeline_storage[sizeof(Pipeline)];
+
+}
+
+Pipeline &fresh_pipeline() {
+    return *new (pipeline_storage) Pipeline;
+}
+
 bool Pipeline::init(bool audio) {
     audio_enabled_ = audio;
     signalling_ = {};
+    frontend_.reset();
     phy_ = portaos_dmr_init(phy_storage_, sizeof(phy_storage_), callback, this);
 
     if (!phy_)
         return false;
 
     reset();
+    settling_ = SampleRate / 50;
     return true;
+}
+
+void Pipeline::set_audio_reset(void (*reset)() noexcept) {
+    InterruptGuard guard;
+
+    audio_reset_ = reset;
 }
 
 RxSignalling Pipeline::signalling() const {
     RxSignalling result = signalling_;
+    const bool   recent = age_ < SampleRate / 2;
 
     result.source = call.source;
     result.destination = call.destination;
-    result.color_code = call.color_code;
-    result.flags = call.phase | (call.valid ? 4u : 0u) | (call.privacy ? 8u : 0u);
-
+    result.color_code = recent ? color_code_ : -1;
+    result.flags = selected_phase_ | (call.valid && recent ? 4u : 0u);
     return result;
 }
 
 void Pipeline::clear_audio() {
     InterruptGuard guard;
 
-    // RX never touches decoder state or the consumer's in-flight PCM.
     head_ = tail_ = count_ = 0;
     ++generation_;
+    selected_phase_ = 0;
+
+    // Like Mayhem reset_audio(): cancel PCM immediately on the RX owner,
+    // without touching the foreground codec state or restarting audio DMA.
+
+    if (audio_reset_)
+        audio_reset_();
+}
+
+void Pipeline::reset_voice() {
+    call.reset();
+    silence_samples_ = SampleRate / 2;
+    clear_audio();
 }
 
 unsigned Pipeline::queued() const {
@@ -76,95 +110,88 @@ uint32_t Pipeline::generation() const {
 
 bool Pipeline::decode(int16_t (&pcm)[160], uint32_t &generation) {
     uint8_t channel[9], codec[7];
-    bool    available;
 
     {
         InterruptGuard guard;
 
         generation = generation_;
-        available = count_ != 0;
 
-        if (available) {
-            std::memcpy(channel, frames_[tail_], sizeof(channel));
-            tail_ = (tail_ + 1) % 9;
-            --count_;
+        if (!count_) {
+            std::memset(pcm, 0, sizeof(pcm));
+            return false;
         }
+
+        std::memcpy(channel, frames_[tail_], sizeof(channel));
+        tail_ = (tail_ + 1) % 9;
+        --count_;
     }
 
-    if (!available) {
-        std::memset(pcm, 0, sizeof(pcm));
-        return false;
-    }
-
-    // Only bounded queue copies/publication mask IRQs. FEC/reset/decode run
-    // with the caller's original mask, allowing the RX producer to preempt.
     if (!decoder_valid_ || decoder_generation_ != generation) {
         dmr_vocoder::reset();
         decoder_generation_ = generation;
         decoder_valid_ = true;
     }
 
-    if (dmr_ambe_decode(channel, codec) < 0) {
-        {
-            InterruptGuard guard;
+    if (dmr_ambe_decode(channel, codec) >= 0) {
+        dmr_vocoder::decode(codec, pcm);
+    } else {
+        // Mayhem emits one silent frame on bad FEC, preserving queued speech.
+        std::memset(pcm, 0, sizeof(pcm));
+        decoder_valid_ = false;
+    }
 
-            // An error in the old channel must not clear a newly queued one.
-            if (generation == generation_)
-                clear_audio();
-        }
+    InterruptGuard guard;
 
+    if (generation != generation_) {
         std::memset(pcm, 0, sizeof(pcm));
         return false;
     }
 
-    dmr_vocoder::decode(codec, pcm);
-
-    {
-        InterruptGuard guard;
-
-        available = generation == generation_;
-
-        if (available)
-            ++decoded;
-    }
-
-    if (!available)
-        std::memset(pcm, 0, sizeof(pcm));
-
-    return available;
+    ++decoded;
+    return true;
 }
 
 void Pipeline::reset() {
-    frontend_.reset();
-    call.reset();
-
     if (phy_)
         portaos_dmr_reset(phy_);
 
-    clear_audio();
+    reset_voice();
+    age_ = SampleRate;
+    color_code_ = -1;
+    decoded = 0;
+    overflow = false;
+}
 
-    {
-        InterruptGuard guard;
+void Pipeline::discontinuity() {
+    reset();
 
-        decoded = 0;
-        overflow = false;
+    // Keep FIR histories, as in Mayhem; settling samples replace old history.
+    if (settling_ < SampleRate / 500)
+        settling_ = SampleRate / 500;
+}
+
+void Pipeline::advance(unsigned samples) {
+    if (silence_samples_ < SampleRate / 2) {
+        silence_samples_ += samples;
+
+        if (silence_samples_ >= SampleRate / 2)
+            reset_voice();
     }
 
-    have_last_ = false;
-    last_ = 0;
+    age_ = age_ < SampleRate ? age_ + samples : SampleRate;
+}
+
+void Pipeline::phy_sample(IQ16 iq) {
+    portaos_dmr_sample(phy_, iq.i, iq.q);
 }
 
 void Pipeline::sample(IQ16 iq) {
-    const unsigned phase = call.phase;
+    advance(Frontend::InputCount);
 
-    call.advance(1);
-
-    if (phase && !call.phase) {
-        clear_audio();
-        have_last_ = false;
-    }
-
-    portaos_dmr_sample(phy_, iq.i, iq.q);
+    if (settling_)
+        settling_ = settling_ > Frontend::InputCount ? settling_ - Frontend::InputCount : 0;
+    else
+        phy_sample(iq);
 }
 
 IQ16 Pipeline::block(const IQ8 *input) {
@@ -174,67 +201,116 @@ IQ16 Pipeline::block(const IQ8 *input) {
     return iq;
 }
 
+void Pipeline::execute(const IQ8 *input) {
+    IQ16 channel[16];
+
+    for (unsigned i = 0; i < 16; ++i)
+        channel[i] = frontend_.process(input + i * Frontend::InputCount);
+
+    advance(2048);
+
+    if (settling_) {
+        settling_ = settling_ > 2048 ? settling_ - 2048 : 0;
+        return;
+    }
+
+    for (const auto iq : channel)
+        phy_sample(iq);
+}
+
 void Pipeline::callback(void *context, const dmr_burst_t *value) {
     static_cast<Pipeline *>(context)->burst(*value);
 }
 
-void Pipeline::burst(const dmr_burst_t &value) {
+void Pipeline::burst(const dmr_burst_t &b) {
     ++signalling_.bursts;
 
-    if (value.has_sync) {
-        if (value.sync_kind == DMR_SYNC_BS_VOICE || value.sync_kind == DMR_SYNC_MS_VOICE)
+    if (b.has_sync) {
+        if (b.sync_kind == DMR_SYNC_BS_VOICE || b.sync_kind == DMR_SYNC_MS_VOICE)
             ++signalling_.voice_sync;
-        else if (value.sync_kind == DMR_SYNC_BS_DATA || value.sync_kind == DMR_SYNC_MS_DATA)
+        else if (b.sync_kind == DMR_SYNC_BS_DATA || b.sync_kind == DMR_SYNC_MS_DATA)
             ++signalling_.data_sync;
     }
 
-    if (value.timeslot < 1 || value.timeslot > 2 || (call.phase && call.phase != value.timeslot))
+    const int cc = portaos_dmr_color_code(&b);
+
+    if (cc >= 0)
+        color_code_ = cc;
+
+    age_ = 0;
+
+    const bool voice_sync = b.has_sync && (b.sync_kind == DMR_SYNC_MS_VOICE || b.sync_kind == DMR_SYNC_BS_VOICE);
+
+    if (b.has_sync && !voice_sync) {
+        if (selected_phase_ && selected_phase_ != b.timeslot)
+            return;
+
+        reset_voice();
+        call.header(b);
+
+        if (call.valid) {
+            selected_phase_ = b.timeslot;
+            last_ = b.first_sample_index;
+        }
+
+        silence_samples_ = 0;
         return;
+    }
 
-    if (have_last_ && value.first_sample_index <= last_)
-        return;
+    if (voice_sync && (!selected_phase_ || b.first_sample_index - last_ > 2304)) {
+        if (selected_phase_)
+            call.reset();
 
-    const int  old_cc = call.color_code;
-    const bool gap = have_last_ && value.first_sample_index - last_ > 1728;
-    const bool voice = call.process(value);
-
-    last_ = value.first_sample_index;
-    have_last_ = true;
-
-    if (!voice || gap || (old_cc >= 0 && call.color_code != old_cc))
         clear_audio();
+        selected_phase_ = b.timeslot;
+        call.select(selected_phase_);
+    }
 
-    if (!voice)
+    if (!selected_phase_ || selected_phase_ != b.timeslot)
         return;
 
+    if (voice_sync)
+        call.boundary();
+
+    if (!b.has_sync) {
+        dmr_emb_t emb;
+
+        if (!dmr_emb_decode(&b, &emb)) {
+            call.boundary();
+            return;
+        }
+
+        if (emb.privacy) {
+            reset_voice();
+            return;
+        }
+
+        call.embedded(emb);
+    }
+
+    silence_samples_ = 0;
+    last_ = b.first_sample_index;
     ++signalling_.accepted;
 
     if (!audio_enabled_)
         return;
 
-    uint8_t channel[27];
+    uint8_t payload[27];
 
-    if (!dmr_voice_burst_extract(&value, channel)) {
-        clear_audio();
+    if (!dmr_voice_burst_extract(&b, payload))
         return;
-    }
 
     InterruptGuard guard;
 
-    // Mayhem queues nine channel frames. Publish whole bursts atomically;
-    // overflow invalidates pending/decoding audio instead of overwriting it.
-    if (count_ > 6) {
-        clear_audio();
-        overflow = true;
-        return;
-    }
+    if (count_ <= 6) {
+        for (unsigned i = 0; i < 3; ++i) {
+            std::memcpy(frames_[head_], payload + i * 9, 9);
+            head_ = (head_ + 1) % 9;
+        }
 
-    for (unsigned frame = 0; frame < 3; ++frame) {
-        std::memcpy(frames_[head_], channel + frame * 9, 9);
-        head_ = (head_ + 1) % 9;
-    }
-
-    count_ += 3;
+        count_ += 3;
+    } else
+        overflow = true; // Diagnostic only: Mayhem drops the incoming burst.
 }
 
 }

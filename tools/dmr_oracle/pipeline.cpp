@@ -12,12 +12,12 @@ namespace {
 using portaos::dmr::Pipeline;
 using portaos::dmr::IQ8;
 alignas(Pipeline) uint8_t storage[sizeof(Pipeline)];
-Pipeline *active;
-bool      in_rx, wrong_context;
-unsigned  calls, resets, expected_mask = 2, injection;
-void (*decode_hook)();
-void (*fec_hook)();
-void (*exception_hook)();
+Pipeline         *active;
+bool              in_rx, wrong_context;
+unsigned          calls, resets, expected_mask = 2, injection;
+void              (*decode_hook)();
+void              (*fec_hook)();
+void              (*exception_hook)();
 volatile unsigned exception_calls;
 bool              hook_after;
 
@@ -177,7 +177,7 @@ void inject_rx() {
             break;
         case 5:
             in_rx = true;
-            for (unsigned i = 0; i < portaos::dmr::CallInfo::Timeout; ++i)
+            for (unsigned i = 0; i < 9600; ++i)
                 active->sample({ 0, 0 });
             in_rx = false;
             break;
@@ -270,6 +270,11 @@ int pipeline_test() {
         if (!pipe.init())
             return 81;
 
+        std::memset(input, 0, sizeof(input));
+
+        for (unsigned i = 0; i < 384; ++i)
+            pipe.block(input);
+
         const uintptr_t open[] = { uintptr_t(fixture_paths[fixture]), 1, std::strlen(fixture_paths[fixture]) };
         const intptr_t  handle = file_call(1, open);
 
@@ -305,7 +310,7 @@ int pipeline_test() {
             return 85;
     }
 
-    const uint32_t first = reference(1), two_bursts = reference(6), wrapped = reference(60, true);
+    const uint32_t first = reference(1), two_bursts = reference(6), three_bursts = reference(9), wrapped = reference(60, true);
     uint32_t       hash = 2166136261, generation;
     int16_t        pcm[160];
 
@@ -314,7 +319,6 @@ int pipeline_test() {
 
     receive(pipe, voice(1, 0));
     receive(pipe, voice(2, 576));
-    receive(pipe, voice(1, 0)); // Duplicate must not enter the queue.
 
     if (pipe.queued() != 3 || calls != before || pipe.decoded)
         return 86;
@@ -341,7 +345,7 @@ int pipeline_test() {
     std::memcpy(header.data, headers[5], 33);
     receive(pipe, header);
 
-    if (!empty(pipe) || pipe.call.valid || pipe.call.phase)
+    if (!empty(pipe) || pipe.call.valid || (pipe.signalling().flags & 3))
         return 94;
 
     reset(pipe);
@@ -353,8 +357,8 @@ int pipeline_test() {
     const auto     old_generation = pipe.generation();
     const unsigned before_bad = calls;
 
-    if (pipe.decode(pcm, generation) || !zero(pcm) || !empty(pipe) ||
-        pipe.generation() == old_generation || calls != before_bad)
+    if (!pipe.decode(pcm, generation) || !zero(pcm) || pipe.queued() != 2 ||
+        pipe.generation() != old_generation || calls != before_bad)
         return 90;
 
     reset(pipe);
@@ -380,7 +384,7 @@ int pipeline_test() {
 
     receive(pipe, voice(1, 3456));
 
-    if (!pipe.overflow || !empty(pipe))
+    if (!pipe.overflow || pipe.queued() != 9)
         return 96;
 
     reset(pipe);
@@ -421,14 +425,16 @@ int pipeline_test() {
                 const bool valid = pipe.decode(pcm, generation);
 
                 if (wrong_context || primask() != mask || generation != epoch ||
-                    resets != resets_before + 1 || valid != (injection == 2))
+                    resets != resets_before + 1 || valid != (injection == 2 || injection == 3))
                     return 99;
 
                 if (valid) {
                     hash = hash_pcm(pcm, 160);
 
-                    if (hash != first || pipe.queued() != 5 || pipe.generation() != epoch ||
-                        drain(pipe, hash) != 5 || hash != two_bursts)
+                    const unsigned pending = injection == 3 ? 8 : 5;
+
+                    if (hash != first || pipe.queued() != pending || pipe.generation() != epoch ||
+                        drain(pipe, hash) != pending || hash != (injection == 3 ? three_bursts : two_bursts))
                         return 100;
                 } else {
                     if (!zero(pcm) || pipe.decoded || pipe.generation() == epoch)

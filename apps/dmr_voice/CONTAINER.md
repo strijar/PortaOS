@@ -374,3 +374,28 @@ ACTIVE/ENABLE/ENBLDCHNS; при timeout ресурсы остаются заня
 с проверкой quiescence → HOST_DISABLE=1 и остановка slices → park.
 При failed DMA Stop SGPIO не останавливается и ownership не снимается.
 Это заменяет прежний порядок pause SGPIO до DMA Stop; ABI/карта памяти прежние.
+
+
+## 2026-12-02 — текущий mono RX API
+
+Встроенный Test удалён; DMR принимает mode=1 (RX), mode=0 больше не является
+DMR self-test. DspContext (ABI 2) дополнен audio_pcm_rx(int16_t*, AudioPcmFill,
+void*, AudioService). Storage: 640 mono PCM16 на 8 кГц. Fill получает capacity=160,
+возвращает 160 для готового кадра, 0 при отсутствии кадра, отрицательное при ошибке.
+0 не означает EOS; вывод непрерывен до Stop/error. IRQ интерполирует ×3 в
+stereo 24 кГц; prebuffer/rebuffer 640 samples. После fill повторно проверяется
+service/generation до публикации под одним InterruptGuard. AudioFlush теперь
+очищает PCM/interpolation и два stereo DMA буфера на месте, не освобождая storage
+и не перезапуская DMA. Stop/error освобождают storage только после остановки
+DMA/IRQ; failed quiesce сохраняет владение. Firmware и приложения
+обновляются вместе; build-ID binding сохранён. Исторические описания Test выше
+не являются текущим контрактом. Подробный статус: ../../TODO_DMR.md.
+
+Добавлен DspContext::audio_pcm_reset() noexcept, resident callback для RX owner.
+Это немедленная очистка PCM при смене поколения, как reset_audio в Mayhem;
+вне активного audio_pcm_rx callback ничего не делает. DspContext на M4 — 60 B.
+RX-copy/PHY вызывается только из PendSV; AudioService проверяет error/epoch,
+не выполняет IQ work и должен быть безопасен при маскированных IRQ.
+Описания перезапуска DMA при Flush выше исторические; для legacy audio_stream
+прежний quiesce-контракт сохранён. ABI остаётся 2, контейнер v2; приложения и
+firmware согласуются через sizeof и build ID.

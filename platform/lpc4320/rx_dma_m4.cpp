@@ -49,6 +49,8 @@ uint32_t  *ring;
 uint32_t   produced, consumed, missed, newest, last_tick, previous_mux, previous_priority;
 int32_t    fault;
 bool       owned;
+uint32_t   processing_begin;
+bool       processing_pending;
 
 bool memory(uintptr_t address, uint32_t bytes) noexcept {
     return !(address & 3) && address >= memory_begin && address <= memory_end - bytes;
@@ -192,6 +194,7 @@ int32_t rx_dma_start(uint32_t *buffer) noexcept {
 
     ring = buffer;
     produced = consumed = missed = 0;
+    processing_pending = false;
     newest = 3;
     fault = 0;
     last_tick = ticks();
@@ -224,6 +227,8 @@ int32_t rx_dma_start(uint32_t *buffer) noexcept {
 }
 
 int32_t rx_dma_copy(uint32_t *snapshot, RxDmaStatus *status) noexcept {
+    processing_pending = false;
+
     const uintptr_t destination = reinterpret_cast<uintptr_t>(snapshot);
     uint32_t        sequence, index, begin;
 
@@ -300,12 +305,32 @@ int32_t rx_dma_copy(uint32_t *snapshot, RxDmaStatus *status) noexcept {
         ++missed;
     }
 
+    if (valid) {
+        processing_begin = begin;
+        processing_pending = true;
+    }
+
     *status = { produced, missed, fault };
     return fault ? fault : valid ? 1
                                  : 0;
 }
 
+void rx_dma_processed() noexcept {
+    if (!processing_pending)
+        return;
+
+    processing_pending = false;
+
+    const uint32_t us = (ticks() - processing_begin) / 200;
+    auto          &maximum = core_link().rx_metrics[0];
+
+    if (us > maximum)
+        maximum = us;
+}
+
 int32_t rx_dma_stop() noexcept {
+    processing_pending = false;
+
     {
         InterruptGuard guard;
 

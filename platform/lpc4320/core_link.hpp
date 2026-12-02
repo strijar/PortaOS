@@ -14,8 +14,8 @@ struct CoreLink {
     int32_t      dsp_result;
     uint8_t      build_id[20];
     uint32_t     audio[4];      // Source, control, configuration, I2S state before cleanup.
-    uint32_t     mode;          // Start configuration: 0=self-test, 1=DMR live RX.
-    uint32_t     rx_metrics[4]; // Max worker us/block, max copy us, backlog drops, unsafe copies.
+    uint32_t     mode;          // Start configuration: application-specific, DMR uses 1=live RX.
+    uint32_t     rx_metrics[4]; // Max copy+DSP us/block, max copy us, backlog drops, unsafe copies.
     RxSignalling signalling;
     uint32_t     audio_metrics[4];
 };

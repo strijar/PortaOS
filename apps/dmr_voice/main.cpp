@@ -9,7 +9,6 @@
 namespace {
 
 enum class Action { None,
-                    Test,
                     Receive,
                     Stop };
 
@@ -45,56 +44,35 @@ bool diagnostic(lacon::Label &label, const char *stage, int32_t result) noexcept
     return label.set_text(text);
 }
 
-bool counters(lacon::Label &label, uint32_t, const portaos::DspStatus &dsp) noexcept {
-    char       text[192] = "IQ ";
-    char      *out = number(text + 3, dsp.frames);
-    const auto append = [&out](const char *caption, uint32_t value) {
-        while (*caption)
-            *out++ = *caption++;
-
-        out = number(out, value);
-    };
-    const auto &signal = dsp.signalling;
-
-    append(" L ", dsp.checksum);
-    append("\nSync V ", signal.voice_sync);
-    append(" D ", signal.data_sync);
-    append("\nB ", signal.bursts);
-    append(" P ", signal.flags & 3);
-
-    if (signal.color_code < 0) {
-        const char *unknown = " CC ?";
-
-        while (*unknown)
-            *out++ = *unknown++;
-
-        *out = 0;
-    } else
-        append(" CC ", uint32_t(signal.color_code));
-
-    if (signal.flags & 4) {
-        append("\n", signal.source);
-        append(" > ", signal.destination);
-    } else {
-        const char *unknown = "\nLC IDs: ?";
-
-        while (*unknown)
-            *out++ = *unknown++;
-
-        *out = 0;
-    }
-
-    return label.set_text(text);
+bool same_call(const portaos::RxSignalling &a, const portaos::RxSignalling &b) noexcept {
+    return a.color_code == b.color_code && (a.flags & 4) == (b.flags & 4) &&
+           (!(a.flags & 4) || (a.source == b.source && a.destination == b.destination));
 }
 
-bool audio_counters(lacon::Label &label, const portaos::DspStatus &dsp) noexcept {
-    char  text[48] = "A ";
-    char *out = number(text + 2, dsp.audio_metrics[0]);
+bool call_status(lacon::Label &label, const portaos::RxSignalling &signal) noexcept {
+    char  text[64] = "CC ";
+    char *out = text + 3;
 
-    *out++ = ' ';
-    *out++ = 'U';
-    *out++ = ' ';
-    number(out, dsp.audio_metrics[2]);
+    if (signal.color_code < 0)
+        *out++ = '?';
+    else
+        out = number(out, uint32_t(signal.color_code));
+
+    const char *caption = "\nLC IDs: ";
+
+    while (*caption)
+        *out++ = *caption++;
+
+    if (signal.flags & 4) {
+        out = number(out, signal.source);
+        *out++ = ' ';
+        *out++ = '>';
+        *out++ = ' ';
+        out = number(out, signal.destination);
+    } else
+        *out++ = '?';
+
+    *out = 0;
     return label.set_text(text);
 }
 
@@ -117,10 +95,6 @@ struct View {
 
     void exit(lacon::Event &) noexcept {
         done = true;
-    }
-
-    void replay(lacon::Event &) noexcept {
-        action = Action::Test;
     }
 
     void receive(lacon::Event &) noexcept {
@@ -160,12 +134,11 @@ extern "C" int32_t app_entry(const portaos::app::Context *context) {
     auto                  *frequency = new (std::nothrow) lacon::Spinbox(gui.root);
     auto                  *volume_label = new (std::nothrow) lacon::Label(gui.root);
     auto                  *slider = new (std::nothrow) lacon::Slider(gui.root);
-    auto                  *play = new (std::nothrow) lacon::Button(gui.root);
     auto                  *receive = new (std::nothrow) lacon::Button(gui.root);
     auto                  *stop = new (std::nothrow) lacon::Button(gui.root);
     auto                  *exit = new (std::nothrow) lacon::Button(gui.root);
 
-    if (!title || !codec_label || !status || !frequency_label || !frequency || !volume_label || !slider || !play || !receive || !stop || !exit)
+    if (!title || !codec_label || !status || !frequency_label || !frequency || !volume_label || !slider || !receive || !stop || !exit)
         return -2;
 
     view.slider = slider;
@@ -187,15 +160,15 @@ extern "C" int32_t app_entry(const portaos::app::Context *context) {
         !slider->add_style(*styles.button, { lacon::Part::Knob, lacon::State::Default }))
         return -2;
 
-    lacon::Button *buttons[] = { play, receive, stop, exit };
-    const char    *captions[] = { "Test", "RX", "Stop", "Exit" };
+    lacon::Button *buttons[] = { receive, stop, exit };
+    const char    *captions[] = { "RX", "Stop", "Exit" };
 
-    for (unsigned i = 0; i < 4; ++i) {
+    for (unsigned i = 0; i < 3; ++i) {
         auto          *button = buttons[i];
         auto          *caption = new (std::nothrow) lacon::Label(button);
-        const unsigned width = i == 3 ? 224 : 70;
+        const unsigned width = i == 2 ? 224 : 108;
 
-        if (!caption || !button->set_position(i == 3 ? 8 : 8 + i * 77, i == 3 ? 280 : 240) || !button->set_size(width, 30) ||
+        if (!caption || !button->set_position(i == 2 ? 8 : 8 + i * 116, i == 2 ? 280 : 240) || !button->set_size(width, 30) ||
             !button->add_style(*styles.button) || !button->add_style(*styles.focus, { lacon::Part::Main, lacon::State::Focused }) ||
             !button->add_style(*styles.pressed, { lacon::Part::Main, lacon::State::Pressed }) ||
             !caption->set_position(4, 4) || !caption->set_size(width - 8, 22) || !caption->set_text(captions[i]))
@@ -203,11 +176,10 @@ extern "C" int32_t app_entry(const portaos::app::Context *context) {
     }
 
     if (!exit->add_event_handler<&View::exit>(lacon::EventCode::Clicked, &view) ||
-        !play->add_event_handler<&View::replay>(lacon::EventCode::Clicked, &view) ||
         !receive->add_event_handler<&View::receive>(lacon::EventCode::Clicked, &view) ||
         !stop->add_event_handler<&View::stop>(lacon::EventCode::Clicked, &view) ||
         !slider->add_event_handler<&View::volume>(lacon::EventCode::ValueChanged, &view) ||
-        !gui.group->add(*frequency) || !gui.group->add(*slider) || !gui.group->add(*play) || !gui.group->add(*receive) ||
+        !gui.group->add(*frequency) || !gui.group->add(*slider) || !gui.group->add(*receive) ||
         !gui.group->add(*stop) || !gui.group->add(*exit) || !gui.group->focus(*frequency))
         return -2;
 
@@ -230,8 +202,8 @@ extern "C" int32_t app_entry(const portaos::app::Context *context) {
     if (!ready && !diagnostic(*status, "Audio setup: ", codec > 0 ? -3 : codec))
         return -2;
 
-    bool     started = false, live = false;
-    uint32_t active_frequency = 0, shown_blocks = 0, shown_lost = 0;
+    bool                  started = false;
+    portaos::RxSignalling shown_call {};
 
     for (;;) {
         portaos::DspStatus observed {};
@@ -274,37 +246,36 @@ extern "C" int32_t app_entry(const portaos::app::Context *context) {
 
             started = false;
             view.audio_ready = ready;
-            live = action == Action::Receive;
-            shown_blocks = shown_lost = 0;
+            shown_call = {};
 
             if (action == Action::Stop) {
                 if (!status->set_text("Stopped"))
                     return -2;
             } else {
-                active_frequency = frequency->value();
+                const uint32_t active_frequency = frequency->value();
 
-                if (!status->set_text(live ? "RF setup..." : "IQ test / speech: 3.56 s") || !gui.pump(gui.cookie))
+                if (!status->set_text("RF setup...") || !gui.pump(gui.cookie))
                     return -4;
 
                 // A new button press during that refresh supersedes this action.
                 if (view.done || view.action != Action::None)
                     continue;
 
-                const int32_t rf = live ? context->rf_prepare(active_frequency, 24, 32) : 0;
+                const int32_t rf = context->rf_prepare(active_frequency, 24, 32);
 
                 if (rf < 0) {
                     if (!context->dsp_stop() || !diagnostic(*status, "RF prepare: ", rf))
                         return -5;
                 } else if (!context->audio_volume(slider->value())) {
                     return -5;
-                } else if (!context->dsp_start(context->dsp_cookie, live ? 1 : 0)) {
+                } else if (!context->dsp_start(context->dsp_cookie, 1)) {
                     if (!context->audio_volume(0) || !context->dsp_stop() || !status->set_text("DSP/RF start failed"))
                         return -5;
                 } else {
                     started = true;
                     view.audio_ready = true;
 
-                    if (live && (!codec_label->set_text("RX voice / audio DMA") || !counters(*status, active_frequency, {})))
+                    if (!codec_label->set_text("RX voice / audio DMA") || !call_status(*status, shown_call))
                         return -2;
                 }
             }
@@ -322,21 +293,13 @@ extern "C" int32_t app_entry(const portaos::app::Context *context) {
 
                 started = false;
 
-                if (live) {
-                    if (!diagnostic(*codec_label, "RX stopped: ", dsp.result) || !audio_counters(*volume_label, dsp) || !counters(*status, active_frequency, dsp))
-                        return -2;
-                } else if (live || dsp.result || dsp.frames != 178 || dsp.checksum != 0x808b18a7) {
-                    if (!diagnostic(*status, live ? "RX stopped: " : "Self-test failed: ", dsp.result))
-                        return -2;
-                } else if (!status->set_text("IQ + speech PCM OK\nPlayback complete")) {
+                if (!diagnostic(*codec_label, "RX stopped: ", dsp.result) || !call_status(*status, dsp.signalling))
                     return -2;
-                }
-            } else if (live && ((!shown_blocks && dsp.frames) || dsp.frames - shown_blocks >= 120 || dsp.checksum != shown_lost)) {
-                shown_blocks = dsp.frames;
-                shown_lost = dsp.checksum;
+            } else if (!same_call(shown_call, dsp.signalling)) {
+                if (!call_status(*status, dsp.signalling))
+                    return -2;
 
-                if (!audio_counters(*codec_label, dsp) || !counters(*status, active_frequency, dsp))
-                    return -2;
+                shown_call = dsp.signalling;
             }
         }
 

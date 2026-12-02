@@ -25,35 +25,26 @@ extern "C" {
 #include "phy/include/dmr/embedded.h"
 }
 
-namespace portaos::dmr {
+// RX-thread owned. Only checksum-validated standard group/private voice LC.
 
-// One selected relative TDMA phase. Caller advances time in 19.2 kHz samples
-// and resets together with frontend/PHY on retune or dropped IQ.
+namespace portaos::dmr {
 
 class CallInfo {
   public:
-    static constexpr unsigned Timeout = 9600;
-    void                      reset();
-    void                      advance(unsigned samples);
-    // True only for an accepted voice burst without known EMB privacy.
-
-    bool                      process(const dmr_burst_t &burst);
+    void reset();
+    void select(unsigned phase);
+    void boundary();
+    void header(const dmr_burst_t &burst);
+    void embedded(const dmr_emb_t &emb);
 
     uint32_t source = 0, destination = 0;
-    int      color_code = -1;
-    unsigned phase = 0;
-    bool     valid = false, private_call = false, privacy = false;
+    bool     valid = false, private_call = false;
 
   private:
-    void clear_ids();
-    void boundary();
-    void color(unsigned cc);
     void accept(const uint8_t *lc);
 
+    unsigned                  phase_ = 0;
     dmr_embedded_lc_decoder_t decoder_ {};
-    uint64_t                  last_ = 0;
-    unsigned                  age_ = Timeout;
-    bool                      have_last_ = false;
 };
 
 }

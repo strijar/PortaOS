@@ -51,10 +51,6 @@ void call(unsigned operation, const void *argument) {
 
 #ifdef PORTAOS_ORACLE_PAYLOAD
 alignas(8) uint8_t payload_stack[8192];
-bool     stopped, cancel_stream, cancel_iq, cancel_half_frame, cancel_tone;
-unsigned stop_checks, stream_calls;
-uint32_t frames, checksum;
-
 int32_t interrupt_entry(const portaos::DspContext *) {
     uint32_t mask, control;
 
@@ -97,124 +93,24 @@ int32_t pipeline_entry(const portaos::DspContext *) {
     return result ? result : live_rx_test();
 }
 
-bool stop_requested() {
-    if (cancel_iq && ++stop_checks >= 400)
-        stopped = true;
-
-    return stopped;
-}
-
-void publish(uint32_t count, uint32_t hash) {
-    frames = count;
-    checksum = hash;
-}
-
-int32_t audio_play(const uint32_t *, uint32_t) {
-    quit(4); // The payload must not allocate a full one-shot tone any more.
-}
-
-int32_t audio_stream(uint32_t *buffers, portaos::AudioFill fill, void *cookie, portaos::AudioService service) {
-    const unsigned stream = stream_calls++;
-
-    if (service) {
-        if (stream != 1)
-            quit(10);
-
-        // Payload callback contract. Real DMA flush is tested in audio_hw.cpp.
-
-        for (unsigned block = 0; block < 3; ++block) {
-            if (service(cookie) || fill(cookie, buffers + block * portaos::AudioStrideWords, portaos::AudioBlockWords) != int32_t(portaos::AudioBlockWords) || service(cookie))
-                quit(10);
-        }
-
-        unsigned polls = 0;
-        int      action;
-
-        while ((action = service(cookie)) == 0)
-            if (++polls > 10)
-                quit(10);
-
-        if (action != portaos::AudioFlush)
-            quit(10);
-
-        for (unsigned i = 0; i < portaos::AudioBufferWords; ++i)
-            buffers[i] = 0;
-
-        return portaos::AudioFlush;
-    }
-
-    uint32_t hash = 2166136261, words = 0;
-
-    for (;;) {
-        for (unsigned i = portaos::AudioBlockWords; i < portaos::AudioBufferWords; ++i)
-            buffers[i] = 0x5a5a1234;
-
-        const int count = fill(cookie, buffers, portaos::AudioBlockWords);
-
-        if (count != 0 && count != int(portaos::AudioBlockWords))
-            quit(7);
-
-        for (unsigned i = portaos::AudioBlockWords; i < portaos::AudioBufferWords; ++i)
-            if (buffers[i] != 0x5a5a1234)
-                quit(7); // A small slot must never receive a whole tone/frame.
-
-        if (!count)
-            break;
-
-        for (int i = 0; i < count; ++i) {
-            if (uint16_t(buffers[i]) != uint16_t(buffers[i] >> 16))
-                quit(8);
-
-            for (unsigned byte = 0; byte < 4; ++byte)
-                hash = (hash ^ uint8_t(buffers[i] >> (8 * byte))) * 16777619;
-        }
-
-        words += count;
-
-        if ((stream == 0 && cancel_tone) || (stream == 2 &&
-                                             ((cancel_stream && words >= 2880) || cancel_half_frame))) {
-            stopped = true;
-            return 1;
-        }
-    }
-
-    if (stream == 0) {
-        if (words != 2640 || hash != 0x064f6189)
-            quit(5);
-
-        call(4, "Reference tone packed stereo OK\n");
-    } else if (stream != 2 || words != 85680 || hash != 0xd6e299dd)
-        quit(9);
-
-    return 0;
+int32_t live_entry(const portaos::DspContext *) {
+    return live_rx_test();
 }
 
 void payload_test() {
-    // Idle resident masks IRQ1; dsp_call enables IRQs for the payload.
     asm volatile("cpsid i" ::: "memory");
     *reinterpret_cast<volatile uint32_t *>(0xe000e100) = 2;
-    *reinterpret_cast<volatile uint32_t *>(0xe000ed10) = 0; // SEVONPEND off.
+    *reinterpret_cast<volatile uint32_t *>(0xe000ed10) = 0;
 
-    for (unsigned pass = 0; pass < 11; ++pass) {
-        const portaos::DspContext context { 2, sizeof(portaos::DspContext), pass + 1, stop_requested, publish, audio_play, audio_stream };
-        uint32_t                  control, psp, msp, after_control, after_psp, after_msp;
-
-        cancel_stream = pass == 3;
-        cancel_iq = pass == 5;
-        cancel_half_frame = pass == 7;
-        cancel_tone = pass == 9;
-        stop_checks = stream_calls = 0;
-        stopped = pass == 1; // Cancel before decoding, then run again.
-        frames = checksum = 0;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        uint32_t control, psp, msp, after_control, after_psp, after_msp;
 
         for (auto &byte : payload_stack)
             byte = 0xa5;
 
-        *reinterpret_cast<volatile uint32_t *>(0xe000e280) = 2;
-        asm volatile("dsb\n sev\n wfe" ::: "memory"); // Drain old CPU event.
         asm volatile("mrs %0, control\n mrs %1, psp\n mrs %2, msp" : "=r"(control), "=r"(psp), "=r"(msp));
 
-        const int32_t result = portaos::dsp_call(reinterpret_cast<uint32_t>(dsp_entry), reinterpret_cast<uint32_t>(payload_stack + sizeof(payload_stack)), &context);
+        const int32_t result = portaos::dsp_call(reinterpret_cast<uint32_t>(live_entry), reinterpret_cast<uint32_t>(payload_stack + sizeof(payload_stack)), nullptr);
 
         asm volatile("mrs %0, control\n mrs %1, psp\n mrs %2, msp" : "=r"(after_control), "=r"(after_psp), "=r"(after_msp));
 
@@ -223,12 +119,7 @@ void payload_test() {
                 quit(9);
 
         if (result || control != after_control || psp != after_psp || msp != after_msp)
-            quit(2);
-
-        if ((pass == 1 || pass == 5 || pass == 9) ? frames != 0 : pass == 7 ? frames != 1
-                                                              : pass == 3   ? frames != 6
-                                                                            : (frames != 178 || checksum != 0x808b18a7))
-            quit(3);
+            quit(result ? result : 2);
     }
 
     call(4, "M4 payload: start, stop, cancel, restart and PSP return OK\n");

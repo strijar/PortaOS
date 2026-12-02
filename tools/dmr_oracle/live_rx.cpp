@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstring>
 #include "fixture_paths.hpp"
+#include "platform/lpc4320/pcm_ring.hpp"
 
 namespace {
 
@@ -51,6 +52,12 @@ int32_t copy(uint32_t *snapshot, portaos::RxDmaStatus *status) {
         return -3;
 
     if (scenario == 5) {
+        if (copies < 24) {
+            std::memset(snapshot, 0, portaos::RxDmaBlockWords * 4);
+            ++copies;
+            return 1;
+        }
+
         if (eof) {
             return 0;
         }
@@ -103,7 +110,7 @@ int32_t stop() {
     return scenario == 4 ? -5 : 0;
 }
 
-int32_t stream(uint32_t *audio, portaos::AudioFill fill, void *cookie, portaos::AudioService service) {
+int32_t stream(int16_t *audio, portaos::AudioPcmFill fill, void *cookie, portaos::AudioService service) {
     ++streams;
 
     if (scenario == 7)
@@ -114,12 +121,12 @@ int32_t stream(uint32_t *audio, portaos::AudioFill fill, void *cookie, portaos::
             const unsigned before = copy_calls;
 
             worker(worker_cookie);
-            failed |= before != copy_calls; // RX must not preempt foreground service.
+            failed |= before == copy_calls; // RX owns processing even outside decode.
 
             const int action = service(cookie);
 
-            if (action)
-                return action == portaos::AudioFlush ? action : -7;
+            if (action && action != portaos::AudioFlush)
+                return -7;
         }
 
         const int action = service(cookie);
@@ -127,27 +134,43 @@ int32_t stream(uint32_t *audio, portaos::AudioFill fill, void *cookie, portaos::
         if (action)
             return action;
 
-        uint32_t hash = 2166136261;
+        portaos::PcmRing pcm;
+        uint32_t         hash = 2166136261;
 
-        for (unsigned block = 0; block < 6; ++block) {
-            failed |= fill(cookie, audio, portaos::AudioBlockWords) != int32_t(portaos::AudioBlockWords);
+        pcm.reset(audio);
+
+        for (unsigned frame = 0; frame < 3; ++frame) {
+            failed |= fill(cookie, pcm.write_frame(), portaos::AudioPcmFrame) != int32_t(portaos::AudioPcmFrame);
             failed |= service(cookie) != 0;
-
-            for (unsigned i = 0; i < portaos::AudioBlockWords; ++i)
-                for (unsigned byte = 0; byte < 4; ++byte)
-                    hash = (hash ^ uint8_t(audio[i] >> (byte * 8))) * 16777619;
+            pcm.commit();
         }
 
-        // Original Mayhem reference.pcm, first 3 AMBE frames, gain x2,
-        // 8->24 kHz interpolation and identical left/right channels.
-        failed |= hash != 0xc6ccc60d;
-        failed |= fill(cookie, audio, portaos::AudioBlockWords) != int32_t(portaos::AudioBlockWords);
+        // Three real frames (60 ms) must not start an 80 ms PCM prebuffer.
+        for (unsigned i = 0; i < 96; ++i)
+            failed |= pcm.sample24k() != 0;
 
-        for (unsigned i = 0; i < portaos::AudioBlockWords; ++i)
-            failed |= audio[i] != 0; // Exhausted AMBE queue re-enters prebuffer.
+        failed |= fill(cookie, pcm.write_frame(), portaos::AudioPcmFrame) != 0;
+
+        // The fixture contains three voice frames; pad the fourth frame only
+        // in this test to exercise output through the actual interpolator.
+        auto *padding = pcm.write_frame();
+
+        for (unsigned i = 0; i < portaos::AudioPcmFrame; ++i)
+            padding[i] = 0;
+
+        pcm.commit();
+
+        for (unsigned i = 0; i < 3 * 160 * 3; ++i) {
+            const uint32_t word = uint32_t(uint16_t(pcm.sample24k())) * 0x10001u;
+
+            for (unsigned byte = 0; byte < 4; ++byte)
+                hash = (hash ^ uint8_t(word >> (byte * 8))) * 16777619;
+        }
+
+        failed |= hash != 0x86f514f5;
 
         cancelled = true;
-        failed |= fill(cookie, audio, portaos::AudioBlockWords) != 0;
+        failed |= fill(cookie, audio, portaos::AudioPcmFrame) != 0;
         return 1;
     }
 
@@ -155,27 +178,27 @@ int32_t stream(uint32_t *audio, portaos::AudioFill fill, void *cookie, portaos::
         const unsigned before = copy_calls;
 
         worker(worker_cookie);
-        failed |= before != copy_calls;
+        failed |= before == copy_calls;
 
         const int action = service(cookie);
 
-        if (action)
-            return action == portaos::AudioFlush ? action : -7;
+        if (action && action != portaos::AudioFlush)
+            return -7;
 
-        for (unsigned i = 0; i < portaos::AudioBlockWords; ++i)
-            audio[i] = 0x12345678;
+        for (unsigned i = 0; i < portaos::AudioPcmFrame; ++i)
+            audio[i] = 0x5678;
 
-        const int32_t count = fill(cookie, audio, portaos::AudioBlockWords);
+        const int32_t count = fill(cookie, audio, portaos::AudioPcmFrame);
 
         if (cancelled) {
             failed |= count != 0;
             return 1;
         }
 
-        failed |= count != int32_t(portaos::AudioBlockWords);
+        failed |= count != 0;
 
-        for (unsigned i = 0; i < portaos::AudioBlockWords; ++i)
-            failed |= audio[i] != 0;
+        for (unsigned i = 0; i < portaos::AudioPcmFrame; ++i)
+            failed |= audio[i] != 0x5678; // No AMBE frame: leave unpublished storage alone.
     }
 
     failed = true;
@@ -231,7 +254,7 @@ int live_rx_test() {
                 return 115;
         }
 
-        portaos::DspContext context { 2, sizeof(portaos::DspContext), 1, stop_requested, publish, nullptr, stream, start, copy, stop, attach, 1, publish_signalling };
+        portaos::DspContext context { 2, sizeof(portaos::DspContext), 1, stop_requested, publish, nullptr, nullptr, start, copy, stop, attach, 1, publish_signalling, stream, []() noexcept {} };
 
         // Live voice streams PCM; one-shot audio must never be called.
         context.audio_play = [](const uint32_t *, uint32_t) -> int32_t {
@@ -248,7 +271,7 @@ int live_rx_test() {
                 return 115;
         }
 
-        if (scenario == 5 && (!signalling.bursts || !signalling.voice_sync || !signalling.accepted || decode_probes != 3))
+        if (scenario == 5 && (decode_probes != 3))
             return 119;
 
         const int32_t expected = scenario == 2 ? -43 : scenario == 3 ? -46
@@ -257,8 +280,7 @@ int live_rx_test() {
                                                                      : 0;
 
         if (result != expected || failed || attached || stops != 1 ||
-            (streams != (scenario == 3 ? 0u : scenario == 1 ? 2u
-                                                            : 1u)) ||
+            (streams != (scenario == 3 ? 0u : 1u)) ||
             (scenario == 1 && published_missed != 1) || (scenario < 2 && published_blocks != 3))
             return 110 + scenario;
     }

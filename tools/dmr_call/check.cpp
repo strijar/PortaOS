@@ -2,6 +2,7 @@
 #include "fixtures.hpp"
 #include <cstdlib>
 #include <cstring>
+#include <call_info.hpp>
 
 #ifdef M4
 [[noreturn]] void fail(unsigned code) {
@@ -22,218 +23,109 @@
 namespace {
 
 using portaos::dmr::CallInfo;
-uint64_t time_index;
+CallInfo    port;
+DmrCallInfo reference;
 
-void require(bool condition, unsigned code) {
-    if (!condition)
-        fail(code);
+void same() {
+    if (port.source != reference.source || port.destination != reference.destination ||
+        port.valid != reference.valid || port.private_call != reference.private_call)
+        fail(1);
 }
 
-dmr_burst_t burst(const uint8_t *data, bool sync = false, unsigned phase = 1) {
+void reset() {
+    port.reset();
+    reference.reset();
+    same();
+}
+
+void select(unsigned phase) {
+    port.select(phase);
+    reference.select(phase);
+    same();
+}
+
+void boundary() {
+    port.boundary();
+    reference.boundary();
+    same();
+}
+
+void header(const uint8_t *data, unsigned phase) {
     dmr_burst_t b {};
 
-    if (data)
-        std::memcpy(b.data, data, 33);
+    std::memcpy(b.data, data, 33);
     b.timeslot = phase;
-    b.has_sync = sync;
-    b.sync_kind = data ? DMR_SYNC_BS_DATA : DMR_SYNC_BS_VOICE;
-    b.first_sample_index = time_index;
-    time_index += 1152;
-    return b;
+    b.has_sync = 1;
+    b.sync_kind = DMR_SYNC_BS_DATA;
+    port.header(b);
+    reference.header(b);
+    same();
 }
 
-void ids(const CallInfo &call, bool private_call = false) {
-    require(call.valid && call.source == 2500693 && call.destination == 9 && call.private_call == private_call, 1);
-}
+void fragment(const uint8_t *data) {
+    dmr_burst_t b {};
+    dmr_emb_t   emb;
 
-void empty(const CallInfo &call) {
-    require(!call.valid && !call.source && !call.destination && !call.private_call, 2);
-}
+    std::memcpy(b.data, data, 33);
 
-void sequence(CallInfo &call, unsigned n = 0) {
-    for (unsigned j = 0; j < 4; ++j)
-        call.process(burst(embedded[n][j]));
+    if (dmr_emb_decode(&b, &emb)) {
+        port.embedded(emb);
+        reference.embedded(emb);
+        same();
+    }
 }
 
 }
 
 int main() {
-    CallInfo call;
+    for (unsigned phase = 1; phase <= 2; ++phase) {
+        reset();
+        select(phase);
 
-    // Independent known center words from libdmr test.yaml/test_embedded.c.
+        for (const auto &h : headers) {
+            header(headers[0], phase);
 
-    const uint64_t words[] = { 0x0200050c0373, 0x06000a050396, 0x060c03220f96, 0x0400272d2ee5 };
+            if (!port.valid || port.source != 2500693 || port.destination != 9)
+                fail(2);
 
-    for (unsigned corrected = 0; corrected < 2; ++corrected) {
-        call.reset();
-        call.process(burst(nullptr, true));
-
-        for (unsigned part = 0; part < 4; ++part) {
-            auto b = burst(nullptr);
-
-            for (unsigned bit = 0; bit < 48; ++bit) {
-                unsigned index = 108 + bit;
-
-                b.data[index / 8] |= ((words[part] >> (47 - bit)) & 1) << (7 - index % 8);
-            }
-
-            if (corrected && part == 0)
-                b.data[116 / 8] ^= 1 << (7 - 116 % 8);
-            call.process(b);
+            header(h, phase);
         }
 
-        ids(call);
-        require(call.color_code == 0, 15);
-    }
+        for (const auto &sequence : embedded) {
+            boundary();
 
-    for (unsigned pass = 0; pass < 2; ++pass) {
-        call.reset();
-        time_index = 0;
-        call.process(burst(headers[0], true));
-        ids(call);
-        require(call.color_code == 3 && call.phase == 1, 3);
-        auto corrected_header = burst(headers[1], true);
+            for (const auto &part : sequence)
+                fragment(part);
 
-        corrected_header.data[12] ^= 0x28; // Two protected slot-type bits.
-        call.process(corrected_header);
-        ids(call, true);
+            for (unsigned missing = 0; missing < 4; ++missing) {
+                boundary();
 
-        // The other phase cannot replace IDs, terminate, or refresh age.
-
-        auto other = burst(headers[5], true, 2);
-
-        call.process(other);
-        ids(call, true);
-        call.advance(CallInfo::Timeout - 1);
-        ids(call, true);
-        call.process(other);
-        call.advance(1);
-        empty(call);
-        require(!call.phase && call.color_code == -1, 4);
-        call.advance(~0u);
-        empty(call);
-
-        // Reject nonstandard/protected LC and clear old field values.
-
-        for (unsigned n = 2; n < 5; ++n) {
-            call.process(burst(headers[0], true));
-            ids(call);
-            call.process(burst(headers[n], true));
-            empty(call);
-        }
-
-        call.process(burst(headers[0], true));
-        call.process(burst(headers[5], true));
-        empty(call);
-        require(!call.phase, 5);
-
-        // Corruption of the Full LC information must fail RS validation.
-
-        call.process(burst(headers[0], true));
-        auto damaged = burst(headers[0], true);
-
-        std::memset(damaged.data, 0, 12);
-        call.process(damaged);
-        empty(call);
-
-        call.reset();
-        call.process(burst(nullptr, true));
-        sequence(call);
-        ids(call);
-        require(call.color_code == 3, 6);
-        call.process(burst(nullptr, true));
-
-        for (unsigned part = 0; part < 4; ++part) {
-            ++time_index; // Small PHY timing drift must not break LC assembly.
-            call.process(burst(embedded[1][part]));
-        }
-
-        ids(call, true);
-
-        // Privacy clears IDs; clear EMB must build a fresh valid LC.
-
-        call.process(burst(embedded[2][0]));
-        empty(call);
-        require(call.privacy, 7);
-        sequence(call, 2);
-        empty(call);
-        sequence(call);
-        ids(call);
-        require(!call.privacy, 8);
-
-        // CC changes cannot splice fragments into the old LC.
-
-        call.process(burst(embedded[0][0]));
-        call.process(burst(embedded[3][1]));
-        empty(call);
-        call.process(burst(embedded[3][2]));
-        call.process(burst(embedded[3][3]));
-        empty(call);
-        sequence(call, 3);
-        ids(call);
-        require(call.color_code == 4, 9);
-
-        // A corrupt final embedded payload must not preserve old IDs.
-
-        call.process(burst(embedded[0][0]));
-        call.process(burst(embedded[0][1]));
-        call.process(burst(embedded[0][2]));
-        auto bad_lc = burst(embedded[0][3]);
-
-        bad_lc.data[15] ^= 0xff;
-        bad_lc.data[16] ^= 0xff;
-        bad_lc.data[17] ^= 0xff;
-        call.process(bad_lc);
-        empty(call);
-        sequence(call);
-        ids(call);
-
-        // Find an uncorrectable protected EMB word; preserve its fragment.
-
-        auto bad_emb = burst(embedded[0][0]);
-        bool rejected = false;
-
-        for (unsigned mask = 1; mask < 256; ++mask) {
-            dmr_emb_t decoded;
-            auto      candidate = bad_emb;
-
-            candidate.data[13] ^= mask >> 4;
-            candidate.data[14] ^= (mask & 15) << 4;
-            if (!dmr_emb_decode(&candidate, &decoded)) {
-                bad_emb = candidate;
-                rejected = true;
-                break;
+                for (unsigned i = 0; i < 4; ++i)
+                    if (i != missing)
+                        fragment(sequence[i]);
             }
         }
-        require(rejected, 13);
-        call.process(bad_emb);
-        empty(call);
-        require(call.color_code == -1, 14);
-        sequence(call);
-        ids(call);
 
-        // Missing burst, duplicate and explicit retune.
+        // Corrupt every byte after a valid LC, retaining reference semantics.
 
-        call.process(burst(embedded[0][0]));
-        time_index += 1152;
-        call.process(burst(embedded[0][2]));
-        call.process(burst(embedded[0][3]));
-        empty(call);
-        sequence(call);
-        ids(call);
-        auto duplicate = burst(embedded[2][0]);
+        for (unsigned byte = 0; byte < 33; ++byte) {
+            uint8_t damaged[33];
 
-        duplicate.first_sample_index -= 1152;
-        call.process(duplicate);
-        ids(call);
-        call.reset();
-        empty(call);
-        call.process(burst(embedded[0][0]));
-        empty(call);
-        require(!call.phase, 11);
-        call.process(burst(headers[1], true, 2));
-        ids(call, true);
-        require(call.phase == 2, 12);
+            header(headers[0], phase);
+            std::memcpy(damaged, headers[0], 33);
+            damaged[byte] ^= 0xff;
+            header(damaged, phase);
+            boundary();
+
+            for (unsigned i = 0; i < 4; ++i) {
+                std::memcpy(damaged, embedded[0][i], 33);
+                damaged[byte] ^= 0xff;
+                fragment(damaged);
+            }
+        }
+
+        select(3 - phase);
+        reset();
     }
 #ifdef M4
     fail(0);

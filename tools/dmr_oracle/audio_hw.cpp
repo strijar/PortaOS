@@ -16,6 +16,8 @@ struct Cell {
 unsigned used, mode, timer_reads;
 uint32_t now;
 bool     codec_test, clock_access_fault, stream_test;
+bool     pcm_test, pcm_nonzero, pcm_valid, pcm_flushed;
+unsigned pcm_mode, pcm_services, pcm_fills;
 unsigned stream_mode, stream_ticks, fill_calls, played_blocks;
 uint32_t saved_guard;
 unsigned service_calls;
@@ -64,7 +66,7 @@ void advance_dma() {
     if (!(cell(0x40002150) & 1))
         return;
 
-    if (cell(0x40002140) >= 0x20010000 && cell(0x40002140) < 0x20018000) {
+    if (!pcm_test && cell(0x40002140) >= 0x20010000 && cell(0x40002140) < 0x20018000) {
         if (*reinterpret_cast<const uint32_t *>(cell(0x40002140)) != (0x12340000 | stream_mode))
             played_valid = false;
         ++played_blocks;
@@ -154,6 +156,115 @@ int32_t service_stream(void *) noexcept {
     return 0;
 }
 
+int32_t fill_pcm(void *, int16_t *output, uint32_t capacity) noexcept {
+    ++pcm_fills;
+
+    if (capacity != portaos::AudioPcmFrame)
+        pcm_valid = false;
+
+    if (pcm_mode == 0 || (pcm_mode == 2 && pcm_fills > 4))
+        return 0;
+
+    for (unsigned i = 0; i < capacity; ++i)
+        output[i] = 1000;
+
+    return pcm_mode == 6 ? 1 : int32_t(capacity);
+}
+
+int32_t service_pcm(void *) noexcept {
+    ++pcm_services;
+
+    if (pcm_mode == 3 && pcm_fills && !pcm_flushed) {
+        pcm_flushed = true;
+        portaos::audio_pcm_reset();
+        return portaos::AudioFlush; // Discard this frame; keep the same DMA session.
+    }
+
+    if (pcm_mode == 4)
+        return -1;
+
+    now += pcm_mode == 7 ? 600000 : 266600;
+
+    if (pcm_mode != 8) {
+        const auto *words = reinterpret_cast<const uint32_t *>(cell(0x40002140));
+
+        for (unsigned i = 0; i < 32; ++i) {
+            const uint32_t value = words[i];
+
+            if (uint16_t(value) != uint16_t(value >> 16) || uint16_t(value) > 1000)
+                pcm_valid = false;
+
+            pcm_nonzero |= value != 0;
+        }
+
+        advance_dma();
+
+        if (pcm_mode == 5)
+            cell(0x40002018) |= 4;
+
+        portaos::audio_dma_irq();
+    }
+
+    if (pcm_services >= 240 && pcm_mode != 8)
+        request_stop();
+
+    return 0;
+}
+
+int pcm_hw_test() {
+    constexpr int expected[] = { 1, 1, 1, 1, -7, -2, -6, -8, -3 };
+
+    pcm_test = true;
+    *reinterpret_cast<volatile uint32_t *>(0xe000e100) = 4;
+
+    for (pcm_mode = 0; pcm_mode < 9; ++pcm_mode) {
+        used = timer_reads = now = pcm_services = pcm_fills = 0;
+        pcm_nonzero = pcm_flushed = false;
+        pcm_valid = true;
+        rx_fixture();
+        cell(0x4005002c) = 1;
+        portaos::core_link().generation = 7;
+        portaos::core_link().stop_generation = 0;
+
+        for (auto &metric : portaos::core_link().audio_metrics)
+            metric = 0;
+
+        auto *samples = reinterpret_cast<int16_t *>(0x20010000);
+
+        for (unsigned i = 0; i < portaos::AudioPcmSamples + 2; ++i)
+            samples[i] = 0x1234;
+
+        const int result = portaos::audio_pcm_rx(samples, fill_pcm, nullptr, service_pcm);
+
+        if (result != expected[pcm_mode] || !pcm_valid || shared_fault || !portaos::audio_idle())
+            return 220 + pcm_mode;
+
+        for (unsigned i = 0; i < portaos::AudioPcmSamples; ++i)
+            if (samples[i])
+                return 230;
+
+        if (samples[portaos::AudioPcmSamples] != 0x1234 || samples[portaos::AudioPcmSamples + 1] != 0x1234)
+            return 231;
+
+        if (pcm_mode <= 2 && (pcm_nonzero != (pcm_mode != 0) ||
+                              portaos::core_link().audio_metrics[2] != (pcm_mode == 2 ? 1u : 0u)))
+            return 232 + pcm_mode;
+
+        if (pcm_mode == 3 && (!pcm_flushed || !pcm_nonzero ||
+                              portaos::core_link().audio_metrics[1] != pcm_fills - 1))
+            return 235;
+
+        if (cell(0x40002140) || cell(0x40002148) || cell(0x400a2018))
+            return 236;
+
+        shared_dma = false;
+        cell(0x40002110) = 0;
+    }
+
+    pcm_test = false;
+    return 0;
+}
+
 }
 
 namespace portaos {
@@ -233,6 +344,9 @@ volatile uint32_t &reg(uintptr_t address) noexcept {
 
     if (address >= 0xe0000000)
         return *reinterpret_cast<volatile uint32_t *>(address);
+
+    if (address == 0x40084008 && pcm_test)
+        return now;
 
     if (address == 0x40084008) {
         now += stream_test ? 200000 : 2000000;
@@ -491,6 +605,11 @@ int audio_hw_test() {
     }
 
     stream_test = false;
+
+    const int pcm_result = pcm_hw_test();
+
+    if (pcm_result)
+        return pcm_result;
 
     constexpr int expected[] = { 0, -2, -3, 1, -4 };
 

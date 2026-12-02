@@ -46,6 +46,7 @@ SECTIONS {
 
     __data_load = LOADADDR(.data);
     __image_end = LOADADDR(.rx_copy) + SIZEOF(.rx_copy);
+    /* Resident RX copy and audio IRQ code; startup copies this whole range. */
     .rx_copy : ALIGN(4) {
         __rx_copy_start = .; *(.rx_copy) . = ALIGN(4); __rx_copy_end = .;
     } > RAM AT > IMAGE

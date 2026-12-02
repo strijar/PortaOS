@@ -9,6 +9,7 @@
 #include "core_link.hpp"
 #include "dma_m4.hpp"
 #include "interrupts.hpp"
+#include "pcm_ring.hpp"
 
 namespace portaos {
 
@@ -194,48 +195,44 @@ struct Queue {
     }
 } queue;
 
-// Mayhem dmr/voice_output.cpp: two 32-word DMA buffers, fed in the DMA ISR.
-// Producer owns the existing three 240-word PCM blocks. No app callback in IRQ.
+// Two 32-word stereo DMA buffers; the application supplies a mono/8 kHz ring.
 struct RxAudio {
     static constexpr unsigned Words = 32;
     Descriptor                descriptors[2];
     uint32_t                  samples[2][Words];
-    volatile unsigned         ready;
-    unsigned                  read, write, offset;
-    volatile bool             ended, drained, enabled;
-    bool                      final[2];
+    PcmRing                   pcm;
+    AudioPcmFill              fill;
+    volatile bool             enabled;
     volatile int              error;
     uint32_t                  last_irq;
 
-    void consume(unsigned index) noexcept {
+    // Mayhem executes interpolation from RAM. Use the existing resident
+    // copy range, initialized before IRQs and never overlaid by an app.
+
+    __attribute__((section(".rx_copy"), noinline)) void consume(unsigned index) noexcept {
+        const uint32_t before = pcm.underruns();
+
         for (unsigned i = 0; i < Words; ++i) {
-            uint32_t value = 0;
+            const uint16_t value = pcm.sample24k();
 
-            if (ready && !drained) {
-                value = queue.buffers[read * AudioStrideWords + offset];
-
-                if (++offset == AudioBlockWords) {
-                    offset = 0;
-                    read = (read + 1) % 3;
-                    --ready;
-                }
-            } else if (!ended && !drained)
-                ++core_link().audio_metrics[2];
-
-            samples[index][i] = value;
+            samples[index][i] = uint32_t(value) * 0x10001u;
         }
 
-        final[index] = ended && !ready;
+        core_link().audio_metrics[2] += pcm.underruns() - before;
+    }
+
+    void clear() noexcept {
+        // Caller masks IRQs. DMA remains live and may read aligned zero words,
+        // exactly as Mayhem reset_audio(); no descriptor or app RAM is released.
+        pcm.clear();
+
+        for (auto &buffer : samples)
+            for (auto &sample : buffer)
+                sample = 0;
     }
 
     void prepare() noexcept {
-        core_link().audio_metrics[1] += queue.queued;
-
-        ready = queue.queued;
-        read = offset = 0;
-        write = queue.queued % 3;
-        ended = queue.ended;
-        drained = enabled = false;
+        enabled = false;
         error = 0;
 
         for (unsigned i = 0; i < 2; ++i) {
@@ -248,27 +245,29 @@ struct RxAudio {
         if (error)
             return error;
 
-        if (ended || ready == 3)
+        int16_t *output = pcm.write_frame();
+
+        if (!output)
             return 0;
 
-        // write denotes a released slot; IRQ cannot read it until publication.
-        const int count = queue.fill(queue.cookie, queue.buffers + write * AudioStrideWords, AudioBlockWords);
+        // IRQ may consume published samples during decode, but cannot see
+        // this frame until commit. RX service rejects stale generations first.
+        const int      count = fill(queue.cookie, output, AudioPcmFrame);
+        InterruptGuard guard;
+
+        // The RX owner may reset during fill. Check epoch and publish while
+        // serialized against RX; no decoder or IQ work is called under this lock.
         const int action = queue.service_once();
 
         if (action)
             return action;
 
-        if (count != 0 && count != int(AudioBlockWords))
+        if (count != 0 && count != int(AudioPcmFrame))
             return -6;
 
-        InterruptGuard guard;
-
-        if (!count) {
-            ended = true;
-        } else {
+        if (count) {
             asm volatile("dmb" ::: "memory");
-            write = (write + 1) % 3;
-            ++ready;
+            pcm.commit();
             ++core_link().audio_metrics[1];
         }
 
@@ -364,15 +363,13 @@ static int32_t play(const uint32_t *samples, uint32_t count, Queue *stream, bool
         if (stream) {
             result = stream->service_once();
 
-            if (result)
-                break;
+            if (!result)
+                result = receive ? rx_audio.poll() : stream->poll();
 
-            result = receive ? rx_audio.poll() : stream->poll();
-
-            if (result)
-                break;
-
-            if (receive && rx_audio.drained)
+            if (receive && result == AudioFlush) {
+                audio_pcm_reset();
+                result = 0;
+            } else if (result)
                 break;
 
             // Circular DMA may revisit the same source address between polls.
@@ -390,10 +387,8 @@ static int32_t play(const uint32_t *samples, uint32_t count, Queue *stream, bool
             break;
         }
 
-        // Foreground RX has no semaphore/backlog-aware sleep handshake.
-        // A DMA IRQ during service may already have been acknowledged while
-        // more IQ awaits processing. Keep polling in diagnostic RX mode;
-        // IRQs stay enabled and each pass checks Stop and services audio.
+        // Foreground services PCM while PendSV owns RX. Polling is the
+        // bare-metal adapter for Mayhem's event loop; IRQs remain enabled.
         if (receive)
             continue;
 
@@ -409,7 +404,7 @@ static int32_t play(const uint32_t *samples, uint32_t count, Queue *stream, bool
 
     if ((reg(dma_base + 0x18) & 4) || (receive && rx_audio.error == -2))
         result = -2;
-    else if (!result && receive && !rx_audio.drained)
+    else if (!result && receive)
         result = -8;
     else if (!result && stream && !receive && (!stream->ended || stream->active != stream->tail))
         result = stream->underrun(4);
@@ -478,10 +473,10 @@ int32_t audio_play(const uint32_t *samples, uint32_t count) noexcept {
     return play(samples, count, nullptr);
 }
 
-static int32_t stream_audio(uint32_t *buffers, AudioFill fill, void *cookie, AudioService service, bool receive) noexcept {
+int32_t audio_stream(uint32_t *buffers, AudioFill fill, void *cookie, AudioService service) noexcept {
     const uintptr_t address = reinterpret_cast<uintptr_t>(buffers);
 
-    if (owned || !fill || (receive && !(reg(0xe000e100) & 4)) || (address & 3) || address < audio_begin ||
+    if (owned || !fill || (address & 3) || address < audio_begin ||
         address > audio_end - AudioBufferWords * 4)
         return -1;
 
@@ -491,7 +486,7 @@ static int32_t stream_audio(uint32_t *buffers, AudioFill fill, void *cookie, Aud
     int32_t result = queue.prepare(buffers, fill, cookie, service);
 
     if (!result && queue.queued)
-        result = play(buffers, queue.descriptors[0].control & 0xfff, &queue, receive);
+        result = play(buffers, queue.descriptors[0].control & 0xfff, &queue);
 
     if (!owned) {
         if (result == AudioFlush)
@@ -507,15 +502,50 @@ static int32_t stream_audio(uint32_t *buffers, AudioFill fill, void *cookie, Aud
     return result;
 }
 
-int32_t audio_stream(uint32_t *buffers, AudioFill fill, void *cookie, AudioService service) noexcept {
-    return stream_audio(buffers, fill, cookie, service, false);
+int32_t audio_pcm_rx(int16_t *samples, AudioPcmFill fill, void *cookie, AudioService service) noexcept {
+    const uintptr_t address = reinterpret_cast<uintptr_t>(samples);
+
+    if (owned || !fill || !service || !(reg(0xe000e100) & 4) || (address & 3) ||
+        address < audio_begin || address > audio_end - AudioPcmSamples * sizeof(int16_t))
+        return -1;
+
+    if (stopped())
+        return 1;
+
+    queue.cookie = cookie;
+    queue.service = service;
+    rx_audio.fill = fill;
+    rx_audio.pcm.reset(samples);
+
+    // Start DMA with silence. PCM playback begins only when 640 real samples
+    // have been published; empty AMBE input never fills the ring with zeros.
+    const int32_t result = play(reinterpret_cast<uint32_t *>(samples), AudioPcmSamples / 2, &queue, true);
+
+    if (!owned) {
+        rx_audio.pcm.reset(nullptr);
+        rx_audio.fill = nullptr;
+        queue.service = nullptr;
+        queue.cookie = nullptr;
+
+        for (unsigned i = 0; i < AudioPcmSamples; ++i)
+            samples[i] = 0;
+
+        for (auto &buffer : rx_audio.samples)
+            for (auto &sample : buffer)
+                sample = 0;
+    }
+
+    return result;
 }
 
-int32_t audio_stream_rx(uint32_t *buffers, AudioFill fill, void *cookie, AudioService service) noexcept {
-    return stream_audio(buffers, fill, cookie, service, true);
+void audio_pcm_reset() noexcept {
+    InterruptGuard guard;
+
+    if (rx_audio.enabled)
+        rx_audio.clear();
 }
 
-void audio_dma_irq() noexcept {
+__attribute__((section(".rx_copy"), noinline)) void audio_dma_irq() noexcept {
     if (!rx_audio.enabled)
         return;
 
@@ -548,9 +578,6 @@ void audio_dma_irq() noexcept {
             rx_audio.error = -8;
         } else if (!rx_audio.error) {
             const unsigned index = (next - base) / sizeof(Descriptor);
-
-            if (rx_audio.final[index])
-                rx_audio.drained = true;
 
             rx_audio.consume(index);
             asm volatile("dmb" ::: "memory");

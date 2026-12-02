@@ -20,12 +20,12 @@ subprocess.run(['cc', '-std=c11', '-O2', '-UNDEBUG', '-ffunction-sections', '-fd
 for mode, base in [('host', port), ('reference', ref), ('m4', port)]:
     arm = mode == 'm4'
     flags = ['-Os', '-ffunction-sections', '-fdata-sections', '-Wall', '-Wextra',
-             '-I' + str(root), '-I' + str(out), '-I' + str(base / 'include')]
+             '-I' + str(root), '-I' + str(out), '-I' + str(base / 'include'), '-I' + str(ref)]
     if arm:
         flags += ['-mcpu=cortex-m4', '-mthumb', '-mfpu=fpv4-sp-d16', '-mfloat-abi=hard', '-DM4']
     objects = []
     sources = [base / 'src/data.c', base / 'src/embedded.c', base / 'src/burst.c',
-               root / 'apps/dmr_voice/call_info.cpp', root / 'tools/dmr_call/check.cpp']
+               ref / 'call_info.cpp', root / 'apps/dmr_voice/call_info.cpp', root / 'tools/dmr_call/check.cpp']
     if arm:
         sources.append(root / 'tools/dmr_oracle/startup.S')
     for src in sources:
@@ -34,7 +34,7 @@ for mode, base in [('host', port), ('reference', ref), ('m4', port)]:
         options = ['-std=c++17'] if cxx else ['-std=c11']
         if arm and cxx:
             options += ['-fno-exceptions', '-fno-rtti']
-        obj = out / (mode + '-' + src.name + '.o')
+        obj = out / (mode + '-' + str(len(objects)) + '-' + src.name + '.o')
         subprocess.run([compiler, *flags, *options, '-c', str(src), '-o', str(obj)], check=True)
         objects.append(str(obj))
     exe = out / (mode + ('.elf' if arm else ''))
@@ -47,4 +47,4 @@ for mode, base in [('host', port), ('reference', ref), ('m4', port)]:
         subprocess.run([str(tc / 'arm-none-eabi-size'), str(exe)], check=True)
     else:
         subprocess.run([str(exe)], check=True)
-    print(mode + ': Full/embedded LC, IDs/CC/slot/privacy, error/gap/timeout/reset OK')
+    print(mode + ': CallInfo equals actual Mayhem: header/embedded/corruption/select/reset OK')

@@ -8,12 +8,18 @@ constexpr uint32_t AudioBlockWords = 240;                  // 10 ms at 24 kHz.
 constexpr uint32_t AudioStrideWords = AudioBlockWords + 4; // Gap distinguishes a completed source from the next slot.
 constexpr uint32_t AudioBufferWords = 3 * AudioStrideWords;
 
-// Optional bounded work between DMA polls: 0=continue, AudioFlush=quiesce.
+// Optional bounded work between DMA polls: 0=continue. AudioFlush quiesces
+// legacy stereo streams; mono RX clears PCM in place and keeps DMA running.
 // Any other value is a service error. Never write published DMA buffers here.
 
-constexpr int32_t AudioFlush = 2;
+constexpr int32_t            AudioFlush = 2;
 using AudioService = int32_t (*)(void *) noexcept;
-using AudioFill = int32_t (*)(void *, uint32_t *, uint32_t) noexcept; // capacity words, 0=end, negative=error
+using AudioFill = int32_t    (*)(void *, uint32_t *, uint32_t) noexcept; // capacity words, 0=end, negative=error
+
+constexpr uint32_t AudioPcmSamples = 640; // 80 ms mono PCM16 at 8 kHz.
+constexpr uint32_t AudioPcmFrame = 160;   // One AMBE frame, 20 ms.
+// Live RX only: 160=frame, 0=no frame yet, negative=error. Never signals EOS.
+using AudioPcmFill = int32_t (*)(void *, int16_t *, uint32_t) noexcept;
 
 using RxWorker = void (*)(void *) noexcept;
 
@@ -36,10 +42,10 @@ struct RxDmaStatus {
 // borrowed only for the duration of entry. Stop is cooperative, generation-bound.
 struct DspContext {
     uint32_t abi, size, generation;
-    bool (*stop_requested)();
-    void (*publish)(uint32_t frames, uint32_t checksum);
-    int32_t (*audio_play)(const uint32_t *samples, uint32_t count);
-    int32_t (*audio_stream)(uint32_t *buffers, AudioFill fill, void *cookie, AudioService service);
+    bool     (*stop_requested)();
+    void     (*publish)(uint32_t frames, uint32_t checksum);
+    int32_t  (*audio_play)(const uint32_t *samples, uint32_t count);
+    int32_t  (*audio_stream)(uint32_t *buffers, AudioFill fill, void *cookie, AudioService service);
     // Fixed pre-r6 2.4576 MHz RX: SGPIO + DMA. Caller prepares RF/sample
     // clock and compatible CPLD first; no RF/CPLD programming here.
     // Start: 0=armed. Copy: 1=valid block, 0=none/discarded, negative=error.
@@ -53,9 +59,12 @@ struct DspContext {
     // PendSV may preempt foreground; DMA IRQ may preempt it. No speech decode,
     // GUI, blocking, Start/Stop or registration from this callback. It alone
     // owns rx_copy while attached. Start failure/Stop removes it and pending IRQ.
-    bool (*rx_set_worker)(RxWorker worker, void *cookie) = nullptr;
-    uint32_t mode = 0; // 0=self-test, 1=DMR voice RX.
-    void (*publish_signalling)(const RxSignalling *) = nullptr;
+    bool     (*rx_set_worker)(RxWorker worker, void *cookie) = nullptr;
+    uint32_t mode = 0; // Application mode; DMR accepts 1=voice RX.
+    void     (*publish_signalling)(const RxSignalling *) = nullptr;
+    int32_t  (*audio_pcm_rx)(int16_t *samples, AudioPcmFill fill, void *cookie, AudioService service) = nullptr;
+    // RX owner cancels PCM/interpolation without stopping DMA, like Mayhem.
+    void (*audio_pcm_reset)() noexcept = nullptr;
 };
 
 // Terminal M4 failure: audio[] is a fatal snapshot; running stays set.
@@ -69,9 +78,9 @@ struct DspStatus {
     // Fatal snapshot when result == DspFatal, with running still set.
     uint32_t audio[4] {};
     // Live RX diagnostics, cumulative until next Start; not an atomic tuple.
-    uint32_t     rx_metrics[4] {}; // Max worker us/block, max copy us, backlog drops, unsafe copies.
+    uint32_t     rx_metrics[4] {}; // Max copy+DSP us/block, max copy us, backlog drops, unsafe copies.
     RxSignalling signalling {};
-    uint32_t     audio_metrics[4] {}; // Audio TC IRQs, queued 10 ms blocks, starvation words, max IRQ gap us.
+    uint32_t     audio_metrics[4] {}; // RX: TC IRQs, published 20 ms PCM frames, PCM underrun events, max IRQ gap us.
 };
 
 }

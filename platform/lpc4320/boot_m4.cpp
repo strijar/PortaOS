@@ -204,6 +204,8 @@ bool payload_stop_requested() {
 }
 
 void payload_publish(uint32_t frames, uint32_t checksum) {
+    portaos::rx_dma_processed();
+
     auto &link = portaos::core_link();
 
     link.checksum = checksum;
@@ -372,7 +374,7 @@ extern "C" [[noreturn]] void runtime_start() {
                     continue;
                 }
 
-                const DspContext context { 2, sizeof(DspContext), generation, payload_stop_requested, payload_publish, audio_play, mode == 1 ? audio_stream_rx : audio_stream, rx_start, rx_dma_copy, rx_stop, rx_set_worker, mode, payload_publish_signalling };
+                const DspContext context { 2, sizeof(DspContext), generation, payload_stop_requested, payload_publish, audio_play, audio_stream, rx_start, rx_dma_copy, rx_stop, rx_set_worker, mode, payload_publish_signalling, audio_pcm_rx, audio_pcm_reset };
 
                 // Consume Start's latched IRQ before ACK permits M0 to send Stop.
                 // Payload WFI must sleep until a new TXEV, not spin on Start.

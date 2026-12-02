@@ -18,7 +18,7 @@ out.mkdir(parents=True, exist_ok=True)
 base = a.reference if a.reference else root / 'apps/dmr_voice'
 vocoder = base / 'vocoder'
 fec = base / 'dmr' if a.reference else base
-flags = ['-mcpu=cortex-m4', '-mthumb', '-mfpu=fpv4-sp-d16', '-mfloat-abi=hard', '-Os',
+flags = ['-mcpu=cortex-m4', '-mthumb', '-mfpu=fpv4-sp-d16', '-mfloat-abi=hard', '-O2',
          '-ffunction-sections', '-fdata-sections', '-Wa,-I'+str(root),
          '-I'+str(root/'apps/dmr_voice/phy/include'), '-I'+str(root/'apps/dmr_voice/phy/src'),
          '-I'+str(root), '-I'+str(vocoder), '-I'+str(fec)]
@@ -35,13 +35,11 @@ if not a.reference:
     sources.append(root/'tools/dmr_oracle/live_rx.cpp')
     flags.append('-DPORTAOS_ORACLE_PAYLOAD=1')
     sources += [root/'platform/lpc4320/dispatch_m4.cpp', root/'apps/dmr_voice/dsp.cpp', root/'platform/lpc4320/app_call.S', root/'platform/lpc4320/audio_m4.cpp', root/'platform/lpc4320/dma_m4.cpp', root/'tools/dmr_oracle/audio_hw.cpp', root/'boards/h4m/audio.cpp']
-    sources += [root/'apps/dmr_voice'/name for name in ['pipeline.cpp', 'live_rx.cpp', 'iq_test.cpp', 'iq_fixture.S', 'frontend.cpp', 'call_info.cpp', 'receiver.c', 'phy/src/burst.c', 'phy/src/data.c', 'phy/src/embedded.c', 'phy/src/voice.c', 'phy/src/phy/rx.c', 'phy/src/phy/discriminator.c', 'phy/src/phy/matched_filter.c', 'phy/src/phy/sync.c', 'phy/src/phy/sync_detector.c']]
+    sources += [root/'apps/dmr_voice'/name for name in ['pipeline.cpp', 'live_rx.cpp', 'frontend.cpp', 'call_info.cpp', 'receiver.c', 'phy/src/burst.c', 'phy/src/data.c', 'phy/src/embedded.c', 'phy/src/voice.c', 'phy/src/phy/rx.c', 'phy/src/phy/discriminator.c', 'phy/src/phy/matched_filter.c', 'phy/src/phy/sync.c', 'phy/src/phy/sync_detector.c']]
 for index, src in enumerate(sources):
     obj = out / (str(index) + "_" + src.name + ".o")
     compiler = 'arm-none-eabi-gcc' if src.suffix == '.c' else 'arm-none-eabi-g++'
     extra = [] if src.suffix in ('.c', '.S') else ['-std=c++17', '-fno-exceptions', '-fno-rtti']
-    if src == root/'apps/dmr_voice/frontend.cpp':
-        extra += ['-O3']
     subprocess.run([str(a.toolchain/compiler), *flags, *extra, '-c', str(src), '-o', str(obj)], check=True)
     objects.append(str(obj))
 elf = out / ('reference.elf' if a.reference else 'decoder.elf')
@@ -67,7 +65,8 @@ else:
     assert 'Resident IRQ1/SysTick, unmasked payload and masked park OK' in text, text
     print('Resident IRQ1/SysTick, unmasked payload and masked park OK')
     print('IQ8 pipeline PCM/lifecycle OK')
-    print('Live RX voice: recorded IQ -> PCM c6ccc60d, prebuffer/flush/RX/audio error/cancel/stop OK')
+    print('Live RX voice: recorded IQ -> PCM 86f514f5, prebuffer/flush/RX/audio error/cancel/stop OK')
+    print('Mono PCM ring/DMA: prebuffer, starvation, flush before publication, stop/restart, errors and timeout OK')
     print('M4 payload/PCM/PSP, FIFO/codec restart, streaming/end/underrun/late-link/error/cancel/service/flush OK')
     assert pcm[:1920] == golden.read_bytes(), 'PCM differs from original Mayhem reference'
 speech = bytes.fromhex(''.join(line[1:] for line in text.splitlines() if len(line) == 641 and line.startswith('S')))

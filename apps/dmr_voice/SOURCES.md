@@ -521,3 +521,36 @@ GPL-2.0-or-later, исходные notices сохранены в подмоду�
 адаптерами PortaOS по Mayhem pre-r6. Внешняя функция detected_platform задаёт
 фиксированный профиль платы, не выполняет autodetect. USB, TX service,
 CPLD programming и upstream startup не подключены.
+
+
+## 2026-12-02 — mono PCM ring и удаление встроенного Test
+
+platform/lpc4320/pcm_ring.hpp адаптирован из локального
+../portapack-mayhem.strijar/firmware/baseband/dmr/voice_pcm.hpp,
+Mayhem fd78b3b159f108d866931038dfdb2c6832ea447f; Copyright (C) 2026
+Belousov Oleg aka R1CBU, GPL-2.0-or-later. Сохранены формула линейной интерполяции,
+640-sample prebuffer/rebuffer и переход к нулю. ChibiOS заменён протоколом
+foreground/IRQ с короткой защищённой публикацией целого 160-sample кадра.
+
+Встроенный Test, iq_test.cpp, iq_fixture.S и iq_fixture.iq16 удалены по указанию
+владельца. Описания этой fixture выше исторические. frames.hpp/speech.hpp и
+reference PCM остаются входами программных oracle-проверок, не частью .app.
+
+
+## 2026-12-02 — перенос управления pipeline из Mayhem
+
+Reference: `fd78b3b159f108d866931038dfdb2c6832ea447f`, соседний
+`../portapack-mayhem.strijar/firmware/baseband/`:
+
+- `dmr/call_info.{cpp,hpp}` → `call_info.{cpp,hpp}` (имена/namespace/includes).
+- `dmr/voice_output.cpp` → правила очереди/эпох/FEC/timeout/фазы в `pipeline.cpp`,
+  сброс PCM без остановки DMA в `platform/lpc4320/audio_m4.cpp`.
+- `proc_dmr_voice.cpp` → порядок block/FIR/settling/age/CC в `pipeline.cpp`.
+- `dmr/rx_thread.cpp` → один RX owner, drain/retry в `live_rx.cpp` (PendSV).
+- `dmr/receiver.c` → `portaos_dmr_color_code`; `dmr/voice_gain.hpp` → gain ×4.
+
+Copyright (C) 2026 Belousov Oleg aka R1CBU, GPL-2.0-or-later; исходные notices
+в перенесённых модулях сохранены. Прежнее упоминание gain ×2 выше историческое.
+CallInfo проверяется против исходного класса Mayhem, скомпилированного вместе
+с портом. Raw PCM reference не перегенерировался; новый stereo hash gain ×4:
+`86f514f5`. ChibiOS/EventDispatcher/heap и аппаратные подсистемы целиком не импортировались.

@@ -115,6 +115,7 @@ void consume(void *cookie) noexcept {
     }
 
     --worker_depth;
+    portaos::rx_dma_processed();
     ++portaos::core_link().frames; // DMR worker publishes processed block count.
 }
 
@@ -255,6 +256,21 @@ extern "C" int main() {
     require(status.completed == 1 && status.missed == 0, 12);
     for (unsigned i = 0; i < 1024; ++i)
         require(snapshot[i] == ring[i], 13);
+
+    // Foreground DSP timing must work without a PendSV worker. Do not count
+    // later idle time, repeated publication, or an unsuccessful snapshot.
+    now += 200 * 300;
+    portaos::rx_dma_processed();
+
+    const uint32_t measured = portaos::core_link().rx_metrics[0];
+
+    require(measured >= 300 && measured < 310, 143);
+    now += 200 * 100;
+    portaos::rx_dma_processed();
+    require(portaos::core_link().rx_metrics[0] == measured, 144);
+    require(portaos::rx_dma_copy(snapshot, &status) == 0, 145);
+    portaos::rx_dma_processed();
+    require(portaos::core_link().rx_metrics[0] == measured, 146);
 
     // Coalesced completions, sustained wrap and ordering while channel 2 runs.
     advance(2);
@@ -518,6 +534,7 @@ extern "C" int main() {
 namespace portaos {
 
 // This oracle isolates RX; actual audio IRQ handling is tested by audio_hw.cpp.
-void audio_dma_irq() noexcept {}
+void audio_dma_irq() noexcept {
+}
 
 }

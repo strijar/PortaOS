@@ -3,7 +3,6 @@
 #include "sgpio_m4.hpp"
 #include "interrupts.hpp"
 #include "platform.hpp"
-#include "core_link.hpp"
 
 namespace portaos {
 
@@ -66,25 +65,8 @@ void rx_worker_clear() noexcept {
 void rx_worker_run() noexcept {
     // A single core cannot execute Thread Stop while this handler is active.
     // IRQ2 may pend another pass, but PendSV cannot reenter itself.
-    if (worker) {
-        auto          &link = core_link();
-        const uint32_t blocks = link.frames;
-        const uint32_t begin = reg(0x40084008);
-
+    if (worker)
         worker(cookie);
-
-        const uint32_t elapsed = reg(0x40084008) - begin;
-        const uint32_t count = link.frames - blocks;
-
-        // DMR publishes only fully processed blocks. Include IRQ preemption
-        // and copying; for a multi-block callback this is its per-block mean.
-        if (count && count <= 3) {
-            const uint32_t us = elapsed / (200u * count);
-
-            if (us > link.rx_metrics[0])
-                link.rx_metrics[0] = us;
-        }
-    }
 }
 
 }

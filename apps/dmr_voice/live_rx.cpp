@@ -15,11 +15,8 @@ struct Receive {
     uint32_t          blocks = 0, missed = 0;
     volatile int32_t  error = 0;
     uint32_t          epoch = 0;
-    int16_t           pcm[160] {};
-    unsigned          position = 160;
-    int32_t           previous = 0;
-    bool              playing = false;
-    volatile bool     decoding = false;
+    bool              gap_pending = false;
+    unsigned          report_blocks = 0;
 };
 
 void receive(void *cookie) noexcept {
@@ -28,8 +25,9 @@ void receive(void *cookie) noexcept {
     if (rx.error)
         return;
 
-    // RX owns PHY and the snapshot; DMA IRQ can preempt this worker.
-    for (unsigned block = 0; block < 3; ++block) {
+    // Mayhem RX thread: drain available snapshots, then yield until notified.
+    // PendSV is the sole RX owner; DMA IRQ may preempt it.
+    for (;;) {
         if (rx.context->stop_requested())
             return;
 
@@ -37,143 +35,98 @@ void receive(void *cookie) noexcept {
         const int32_t copied = rx.context->rx_copy(snapshot, &status);
         const bool    gap = status.missed != rx.missed;
 
-        if (gap || copied < 0)
-            rx.pipeline->reset();
-
+        rx.gap_pending |= gap;
         rx.missed = status.missed;
 
         if (copied > 0) {
-            const auto *iq = reinterpret_cast<const IQ8 *>(snapshot);
+            if (rx.gap_pending) {
+                rx.pipeline->discontinuity();
+                rx.gap_pending = false;
+            }
 
-            for (unsigned offset = 0; offset < sizeof(snapshot) / sizeof(IQ8); offset += Frontend::InputCount)
-                rx.pipeline->block(iq + offset);
-
+            rx.pipeline->execute(reinterpret_cast<const IQ8 *>(snapshot));
             ++rx.blocks;
+
+            // Mayhem reports at 0.5 s of IQ time. Keep GUI traffic out of
+            // every block while preserving resident block/timing counters.
+            if (++rx.report_blocks == 600) {
+                const RxSignalling signalling = rx.pipeline->signalling();
+
+                rx.report_blocks = 0;
+                rx.context->publish_signalling(&signalling);
+            }
         }
 
-        if (copied || gap) {
-            const RxSignalling signalling = rx.pipeline->signalling();
-
-            rx.context->publish_signalling(&signalling);
+        if (copied || gap)
             rx.context->publish(rx.blocks, rx.missed);
-        }
 
         if (copied < 0) {
             rx.error = copied;
             return;
         }
 
-        if (!copied)
+        if (!copied && !gap)
             break;
     }
 }
 
-void receive_during_decode(void *cookie) noexcept {
-    auto &rx = *static_cast<Receive *>(cookie);
-
-    // Exactly one RX owner: foreground service otherwise, PendSV only while
-    // foreground is inside FEC/vocoder and cannot touch the IQ snapshot.
-    if (rx.decoding)
-        receive(cookie);
-}
-
 int32_t service(void *cookie) noexcept {
-    auto &rx = *static_cast<Receive *>(cookie);
-
-    receive(cookie);
-
+    auto          &rx = *static_cast<Receive *>(cookie);
     InterruptGuard guard;
 
     if (rx.error)
         return -1;
 
-    return rx.epoch == rx.pipeline->generation() ? 0 : AudioFlush;
-}
+    const uint32_t epoch = rx.pipeline->generation();
 
-int32_t speech(void *cookie, uint32_t *output, uint32_t capacity) noexcept {
-    auto &rx = *static_cast<Receive *>(cookie);
-
-    if (capacity % 3)
-        return -1;
-
-    if (rx.context->stop_requested())
-        return 0;
-
-    for (unsigned count = 0; count < capacity; count += 3) {
-        if (rx.position == 160) {
-            if (rx.context->stop_requested())
-                return 0;
-
-            const unsigned queued = rx.pipeline->queued();
-
-            if (!queued)
-                rx.playing = false;
-
-            // One voice burst is 60 ms. Wait for all three frames on start
-            // and after starvation instead of committing a 20 ms empty frame.
-            if (!rx.playing && queued >= 3)
-                rx.playing = true;
-
-            if (!rx.playing) {
-                for (unsigned i = count; i < capacity; ++i)
-                    output[i] = 0;
-
-                rx.previous = 0;
-                return capacity;
-            }
-
-            uint32_t epoch;
-
-            {
-                InterruptGuard guard;
-
-                rx.decoding = true;
-            }
-
-            rx.pipeline->decode(rx.pcm, epoch);
-
-            {
-                InterruptGuard guard;
-
-                rx.decoding = false;
-            }
-
-            rx.position = 0;
-
-            if (epoch != rx.epoch || rx.pipeline->generation() != rx.epoch) {
-                for (unsigned i = count; i < capacity; ++i)
-                    output[i] = 0;
-
-                return capacity; // Resident service rejects and flushes this buffer.
-            }
-        }
-
-        int32_t next = int32_t(rx.pcm[rx.position++]) * 2;
-
-        if (next > 32767)
-            next = 32767;
-
-        if (next < -32768)
-            next = -32768;
-
-        for (int phase = 1; phase <= 3; ++phase) {
-            const uint16_t value = int16_t(rx.previous + (next - rx.previous) * phase / 3);
-
-            output[count + phase - 1] = uint32_t(value) | (uint32_t(value) << 16);
-        }
-
-        rx.previous = next;
+    if (rx.epoch != epoch) {
+        rx.epoch = epoch;
+        return AudioFlush;
     }
 
-    return capacity;
+    return 0;
+}
+
+int32_t speech(void *cookie, int16_t *output, uint32_t capacity) noexcept {
+    auto &rx = *static_cast<Receive *>(cookie);
+
+    if (capacity != AudioPcmFrame)
+        return -1;
+
+    if (rx.context->stop_requested() || !rx.pipeline->queued())
+        return 0;
+
+    int16_t  pcm[160];
+    uint32_t epoch;
+
+    const bool valid = rx.pipeline->decode(pcm, epoch);
+
+    // Resident calls service again before publishing: a changed generation
+    // flushes both PCM and interpolation state, including in-flight decoding.
+    if (!valid || epoch != rx.epoch || rx.pipeline->generation() != rx.epoch)
+        return 0;
+
+    for (unsigned i = 0; i < AudioPcmFrame; ++i) {
+        int32_t value = int32_t(pcm[i]) * 4;
+
+        if (value > 32767)
+            value = 32767;
+
+        if (value < -32768)
+            value = -32768;
+
+        output[i] = int16_t(value);
+    }
+
+    return AudioPcmFrame;
 }
 
 }
 
-int32_t live_rx(const DspContext *context, uint32_t *audio) noexcept {
+int32_t live_rx(const DspContext *context, int16_t *audio) noexcept {
     if (!context || !audio || !context->stop_requested || !context->publish ||
         !context->publish_signalling || !context->rx_start ||
-        !context->rx_copy || !context->rx_stop || !context->audio_stream || !context->rx_set_worker)
+        !context->rx_copy || !context->rx_stop || !context->audio_pcm_rx || !context->audio_pcm_reset || !context->rx_set_worker)
         return -31;
 
     if (context->stop_requested())
@@ -184,21 +137,18 @@ int32_t live_rx(const DspContext *context, uint32_t *audio) noexcept {
     if (!pipeline.init())
         return -30;
 
+    pipeline.set_audio_reset(context->audio_pcm_reset);
+
     Receive rx { context, &pipeline };
 
-    if (!context->rx_set_worker(receive_during_decode, &rx))
+    if (!context->rx_set_worker(receive, &rx))
         return -32;
 
     int32_t result = context->rx_start(ring);
 
     if (!result) {
-        do {
-            rx.epoch = pipeline.generation();
-            rx.position = 160;
-            rx.previous = 0;
-            rx.playing = false;
-            result = context->audio_stream(audio, speech, &rx, service);
-        } while (result == AudioFlush && !context->stop_requested());
+        rx.epoch = pipeline.generation();
+        result = context->audio_pcm_rx(audio, speech, &rx, service);
 
         result = rx.error ? -40 + rx.error : result < 0 ? -50 + result
                                                         : 0;

@@ -1308,3 +1308,543 @@ Local references: ../portapack-mayhem.strijar/firmware/baseband/dmr/rx_thread.cp
 Lacon остаётся на 2aea2b8e3e657c172424c3db93f708cbc539ba79; добавляемый HackRF
 фиксируется на уже выбранном в рабочем каталоге b80cddb56bbfd01c9a951dc5000826b53f463767.
 Оба submodule чистые, их исходники этим действием не меняются. Push не выполняется.
+
+
+## 2026-12-02 — PCM 8 кГц / 80 мс, интерполяция в IRQ, удалён встроенный Test
+
+По указанию владельца выполнен первый шаг приближения аудиотракта к Mayhem:
+готовый mono PCM16 на 8 кГц хранится в кольце 640 samples (1280 B, 80 ms).
+Резидентный audio DMA IRQ интерполирует ×3 и дублирует L/R в прежние два
+32-word stereo буфера (256 B). Формула/округление, полный prebuffer и rebuffer
+соответствуют Mayhem voice_pcm.hpp. Gain пока сохранён x2, как в PortaOS.
+
+Foreground получает один AMBE frame, декодирует 160 PCM samples и пишет только
+в свободный участок кольца. IRQ может читать опубликованные samples во время
+декодирования. Публикация целого кадра выполняется под коротким InterruptGuard
+после повторного service/generation check. При отсутствии AMBE callback возвращает
+0 («пока нет кадра»), кольцо не заполняется искусственной тишиной. DMA продолжает
+выводить нули до 640 samples. При underrun — линейный переход к нулю и ожидание
+полного кольца. Flush/Stop отключают IRQ и подтверждают остановку DMA до очистки
+кольца и освобождения callback; при failed quiesce память остаётся во владении.
+
+**Диагностика изменилась:** A — прежнее число audio TC IRQ (~750/s), U — число
+событий опустошения уже играющего PCM-кольца, а не количество stereo words.
+Начальное ожидание и rebuffer U не увеличивают. Окончание речи без своевременно
+принятого terminator/reset также может дать одно событие; U не является счётчиком
+ошибок AMBE/FEC. audio_metrics[1] теперь считает опубликованные 20-ms PCM frames.
+
+RX scheduling пока прежний: foreground service, PendSV только внутри decode;
+FEC/EMB/reset policy и gain не перенесены заново. Полный перенос организации
+Mayhem pipeline остаётся следующим этапом. RTOS не добавлена. ABI 2 и .app v2
+сохранены; DspContext расширен typed audio_pcm_rx callback, согласованность
+firmware/app по build ID обязательна.
+
+По отдельному указанию владельца удалены кнопка Test, встроенные тон/речевой
+sample/self-test и IQ self-test source/fixture. Pipeline storage перенесён из
+удалённого iq_test.cpp в pipeline.cpp. В GUI остались RX/Stop/Exit. Golden PCM,
+frames.hpp и speech.hpp сохранены для программных oracle-проверок, в .app они
+не входят. Обычный resident stereo API сохранён для существующего контракта.
+
+Память: app audio array 2928 → 1280 B, app .bss 30136 → 28488 B (−1648 B).
+Resident .bss 568 → 584 B (+16 B). Общая экономия SRAM: **1632 B**.
+Длительность запаса готового PCM выросла 30 → 80 ms. Буферы звука занимают
+1280 + 256 = 1536 B без descriptors/control/временного codec frame.
+
+Проверено программно:
+- images: linker ASSERT, отдельные ISA/ABI/банки/стеки, XIP/vector checks;
+- сборки DMR и hello, 582 typed imports, build-ID binding и отказ wrong build;
+- host pcm_ring: 480 samples не запускают звук, незавершённый frame невидим IRQ,
+  полный prebuffer, wrap, интерполяция/округление, underrun/rebuffer/reset;
+- host dmr_gui_start: RX/Stop/restart, RF/audio/start errors, fatal owner, нет Test;
+- Cortex-M4 QEMU: recorded IQ → PCM → interpolation hash c6ccc60d, generation/
+  flush/RX error/cancel/Stop, PSP/IRQ lifecycle; исходные PCM hashes 77fd6bad и
+  808b18a7 сохранены;
+- реальный resident audio_pcm_rx с моделью MMIO: пустой вход U=0, непрерывный PCM,
+  starvation U=1, flush между fill/commit без публикации, Stop/restart, invalid
+  frame, DMA error, late IRQ и timeout, очистка строго 1280 B без выхода за границы.
+
+Команды выполненных проверок:
+```
+cmake --build build --target images -j 4
+python3.11 apps/dmr_voice/build.py
+python3.11 apps/hello/build.py
+cmake --build build/host --target test_dmr_gui test_pcm_ring -j 4
+ctest --test-dir build/host -R 'pcm_ring|dmr_gui_start' --output-on-failure
+PATH=/tmp/portaos-qemu/build:$PATH python3.11 tools/test_dmr_decoder.py --skip-fixtures
+```
+Независимые RF/frontend/LC fixtures и RX DMA suite повторно не запускались.
+QEMU не измеряет сроки обработки на LPC4320. Новая версия аппаратно не проверена;
+прежнее подтверждение IQ/signalling не расширяется на непрерывную речь.
+
+Ручная загрузка владельцем из работающей USB-прошивки HackRF:
+```
+hackrf_spiflash -w build/portaos.bin
+```
+После перезапуска заменить на SD **оба** файла build/apps/dmr_voice.app и
+build/apps/hello.app: build ID firmware изменился. BIN — единый XIP для SPI Flash,
+не DFU RAM; ROM recovery описан в BRINGUP.md. Агент Flash/CPLD/SD не записывал,
+RF TX не включал.
+
+Размеры файлов: portaos.elf 200612 B, portaos_m4.elf 26988 B,
+portaos.bin 138528 B, dmr.elf 42824 B, dsp.elf 105504 B,
+dmr_voice.app 82440 B (было 91660), hello.app 1524 B.
+
+| Банк/образ | Секции, байты |
+|---|---|
+| Flash M4 0x14000000 | vectors/text/build_id/exidx = 320/10884/36/8; полный LMA 11504/16384 |
+| Flash M0 0x14004000 | vectors/text/build_id/exidx/init_array = 192/121816/36/8/4; полный LMA 122144 |
+| SRAM0 0x10000000 | boot ramfunc 220 временно; затем DSP .code 77956/98304 |
+| SRAM1 0x10080000 | DSP .data 520 + .bss 28488 = 29008/32768; остаток 3760; PSP 8192 отдельно по 0x10088000 |
+| AHB0 0x20000000 | M0 .data/.bss/heap/MSP = 88/4144/16384/8192 |
+| AHB1 0x20008000 | DMR UI .code 3852; .data/.bss 0 |
+| ETB 0x2000c000 | M0 app stack 8192 |
+| ETB 0x2000e000 | IPC <=256; resident .data/.rx_copy/.bss/MSP = 16/16/584/4096 |
+
+Изменённые исходники:
+- apps/dmr_voice/{build.py,dsp.cpp,live_rx.cpp,live_rx.hpp,main.cpp,pipeline.cpp,pipeline.hpp};
+- удалены apps/dmr_voice/{iq_test.cpp,iq_fixture.S,iq_fixture.iq16};
+- platform/lpc4320/{audio_m4.cpp,audio_m4.hpp,boot_m4.cpp,core_link.hpp}, новый pcm_ring.hpp;
+- system/dsp_abi.hpp;
+- tools/dmr_oracle/{audio_hw.cpp,live_rx.cpp,main.cpp}, tools/test_dmr_decoder.py,
+  tools/test_dmr_gui.cpp, новый tools/test_pcm_ring.cpp, tools/host-tests/CMakeLists.txt;
+- README.md, TODO.md, TODO_DMR.md, apps/dmr_voice/{DMR_PIPELINE.md,CONTAINER.md,SOURCES.md}.
+
+C++ отформатирован clang-format 17 с конфигурацией semantic-c-cpp-spacing и
+последующим semantic pass (clang-format-18 из skill script отсутствует).
+Lacon/HackRF submodules не изменялись, commits/push не выполнялись.
+
+Локальные reference: [Mayhem PCM ring](../portapack-mayhem.strijar/firmware/baseband/dmr/voice_pcm.hpp),
+[Mayhem audio DMA](../portapack-mayhem.strijar/firmware/baseband/dmr/voice_output.cpp),
+[Mayhem RX thread](../portapack-mayhem.strijar/firmware/baseband/dmr/rx_thread.cpp),
+[Lacon Label](lacon/src/widgets/label.hpp). Copyright/provenance сохранены в новом
+pcm_ring.hpp и SOURCES.md. Регистры/pinout/частоты не менялись.
+
+Следующий минимальный шаг: аппаратно проверить текущий шаг — RX без передачи
+(A растёт, U=0), затем длинная известная DMR передача (речь/L/U/CC/ID), Stop/RX.
+После этого отдельно переносить организацию RX/voice service и оставшиеся правила
+Mayhem pipeline. Устранение прежнего роста U этой сборкой пока не подтверждено.
+
+
+## 2026-12-02 — аппаратный результат mono PCM: растёт L, U=0
+
+Владелец проверил новую сборку и сообщил: «L растет даже без сигнала, U=0.
+ID/CC показывается но не стабильно». Это подтверждает потери IQ в текущем
+совместном RX/audio режиме. Скорость роста L, длительность наблюдения и наличие
+реальной передачи в момент появления ID/CC пока не уточнены. Устойчивый live
+voice и Stop/restart этим сообщением не подтверждены.
+
+U в этой версии считает опустошение уже запущенного PCM-кольца. Если 640 samples
+не были накоплены, U останется нулевым; U=0 не доказывает ни воспроизведение речи,
+ни исправность IQ-тракта. Причина потерь пока не установлена.
+
+Сверены текущие пути: rx_dma_copy учитывает в L отброшенный backlog и небезопасные
+копии; live_rx::receive при изменении missed сбрасывает Pipeline, включая PHY,
+call info/CC/ID и очередь AMBE. Смена generation запрашивает AudioFlush. Поэтому
+потери IQ сами вызывают очистку metadata; это известное поведение кода, но оно
+не устанавливает первичную причину роста L или всех изменений CC/ID.
+
+Существующий rx_metrics[0] измеряет только обработку через PendSV, который
+в этой версии выполняет RX только во время decode. Он не даёт полного времени
+foreground RX без речи. QEMU/MMIO-проверки предыдущего шага не воспроизводят
+реальные сроки совместного SGPIO/DSP/I2S на LPC4320 и не являются доказательством
+устранения аппаратного сбоя. Без измерений не приписывать потери вокодеру или
+недостаточной мощности железа: Mayhem работает на том же устройстве.
+
+У владельца запрошены имеющиеся наблюдения: порядок скорости роста L и
+появляется ли ID/CC только во время реальной передачи. Следующий диагностический
+шаг — разделить backlog/copy losses и измерить foreground RX/audio IRQ/flush,
+либо использовать доступную аппаратную трассу; не менять расписание вслепую.
+В этой итерации изменены только README.md, TODO.md и TODO_DMR.md. Исходники,
+прошивка и submodules не изменялись, сборка/тесты/аппаратная запись не выполнялись.
+
+
+## 2026-12-02 — диагностика потерь IQ в foreground
+
+Владелец уточнил результат mono PCM сборки: L растёт **десятками в секунду**,
+ID/CC появляются только при реальной передаче, но пропадают. U=0. Это не
+подтверждает непрерывное воспроизведение: PCM может не достигать prebuffer из-за
+reset. Первичная причина IQ losses не установлена.
+
+Подготовлена диагностическая сборка без смены расписания RX/декодера/PCM.
+Прежний rx_metrics[0] измерял среднее время блока только внутри PendSV callback;
+без речи callback не обрабатывает IQ, поэтому показатель не охватывал проблему.
+Теперь успешный rx_dma_copy запоминает начало копирования, а существующий
+payload_publish завершает измерение после обработки одного блока. rx_metrics[0]
+— максимум copy+DSP+signalling на **один** IQ block, включая вытеснение IRQ.
+Неудачная/пустая копия не создаёт замер; повторный publish не учитывает idle time.
+Start/Stop сбрасывают незавершённый замер. Удалён прежний замер вокруг PendSV,
+чтобы не смешивать среднее по нескольким блокам с новым максимумом одного блока.
+DspContext/CoreLink layout и ABI не расширены. Resident .bss вырос на 8 B.
+
+GUI при RX показывает:
+- Drop B — отброшенные блоки backlog; C — отвергнутые небезопасные копии.
+  Эта строка временно заменяет Sync V/D; burst/phase/CC/ID сохранены.
+- RX/Copy X/Y us — максимальное время copy+DSP и максимальное время копирования.
+  Максимумы независимы и могут относиться к разным блокам; их нельзя вычитать
+  для точного времени DSP. Время ожидания следующего блока в RX не включается.
+- A/U остаются в прежней строке; при ошибке сохраняется прежняя финальная сводка.
+
+Это инструмент измерения, не заявленное исправление L. Номинальный интервал IQ
+блока — 833 us; единичный максимум выше него ещё не доказывает постоянную
+перегрузку. QEMU подтверждает корректность измерительного пути, а не реальные
+сроки LPC4320. На устройстве диагностическая сборка пока не проверена.
+
+Проверено: images/linker/ISA/банки/векторы, DMR/hello build-ID binding и 582
+импорта; host dmr_gui_start; Cortex-M4 QEMU test_rx_dma.py (foreground timing
+при отсутствии worker, повторный publish/empty copy, PendSV timing/preemption,
+DMA backlog/copy/stop/restart и изоляция ch2). Codec/PCM и независимые PHY fixtures
+повторно не запускались: их логика не менялась.
+
+Сборка:
+```
+cmake --build build --target images -j 4
+python3.11 apps/dmr_voice/build.py
+python3.11 apps/hello/build.py
+```
+Проверки:
+```
+cmake --build build/host --target test_dmr_gui -j 4
+ctest --test-dir build/host -R dmr_gui_start --output-on-failure
+PATH=/tmp/portaos-qemu/build:$PATH python3.11 tools/test_rx_dma.py
+```
+Ручная загрузка владельцем из USB-прошивки HackRF:
+```
+hackrf_spiflash -w build/portaos.bin
+```
+Затем перезапуск и замена build/apps/dmr_voice.app и build/apps/hello.app на SD.
+Firmware и .app обновляются вместе из-за build ID. BIN — XIP SPI Flash,
+не DFU RAM. Агент Flash/CPLD/SD не записывал, RF TX не включал.
+
+Размеры файлов: portaos.elf 200612 B, portaos_m4.elf 27244 B,
+portaos.bin 138528 B, dmr.elf 42952 B, dsp.elf 105504 B,
+dmr_voice.app 82536 B, hello.app 1524 B.
+
+| Банк/образ | Секции, байты |
+|---|---|
+| Flash M4 0x14000000 | vectors/text/build_id/exidx = 320/10932/36/8; полный LMA 11552/16384 |
+| Flash M0 0x14004000 | vectors/text/build_id/exidx/init_array = 192/121816/36/8/4; полный LMA 122144 |
+| SRAM0 0x10000000 | boot ramfunc 220 временно; затем DSP .code 77956/98304 |
+| SRAM1 0x10080000 | DSP .data/.bss = 520/28488; остаток 3760; PSP 8192 по 0x10088000 |
+| AHB0 0x20000000 | M0 .data/.bss/heap/MSP = 88/4144/16384/8192 |
+| AHB1 0x20008000 | DMR UI .code 3948; .data/.bss 0 |
+| ETB 0x2000c000 | M0 app stack 8192 |
+| ETB 0x2000e000 | IPC <=256; resident .data/.rx_copy/.bss/MSP = 16/16/592/4096 |
+
+Изменены в этой итерации: platform/lpc4320/{rx_dma_m4.cpp,rx_dma_m4.hpp,
+rx_worker_m4.cpp,boot_m4.cpp,core_link.hpp}, system/dsp_abi.hpp (комментарий),
+apps/dmr_voice/main.cpp, tools/dmr_oracle/rx_dma.cpp, tools/test_dmr_gui.cpp,
+README.md, TODO.md, TODO_DMR.md. Применён semantic-c-cpp-spacing после
+clang-format 17 с конфигурацией skill; submodules не изменялись, commit/push нет.
+Reference: [Mayhem RX](../portapack-mayhem.strijar/firmware/baseband/dmr/rx_thread.cpp),
+[Mayhem backlog](../portapack-mayhem.strijar/firmware/baseband/rx_dma_backlog.hpp),
+[Lacon Label](lacon/src/widgets/label.hpp). Используется существующий TIMER0
+200 MHz, адрес/clock/pinout не менялись.
+
+Следующий минимальный шаг: один короткий RX без передачи, записать IQ/L,
+Drop B/C и RX/Copy спустя примерно 10 s. Это нужно для локализации уже
+подтверждённой потери IQ; повторять codec/self-tests или менять pipeline до
+получения измерений этой итерацией не предлагается.
+
+
+## 2026-12-02 — перенос поведения Mayhem после RX stopped -51
+
+Владелец сообщил на предыдущей диагностической версии: RX stopped -51,
+Drop B 24 / C 12, RX/Copy 959/284 us; ранее L рос десятками в секунду без
+сигнала, U=0, ID/CC были неустойчивы. -51 — audio error -1 с live offset -50;
+конкретная проверка входа audio, возвратившая -1 на железе, не установлена.
+По указанию владельца дальнейшие диагностические расширения не добавлялись;
+вместо них перенесены правила существующей реализации Mayhem.
+
+Что изменено:
+- Один RX owner в PendSV: drain/retry до отсутствия готового snapshot,
+  RX может прерывать foreground вне зависимости от текущей фазы codec.
+- Весь block2048 проходит FIR, затем advance/settling и PHY16; FIR не сбрасывается
+  при IQ gap. Settling 49152 raw samples при старте и минимум 4915 при gap.
+- Таймаут речи 0.5 s срабатывает один раз; тишина не вызывает reset на каждом
+  channel sample. CallInfo перенесён из Mayhem, неверный EMB сохраняет прежние IDs.
+- Очередь 9 AMBE: переполнение отбрасывает входящий burst, сохраняя очередь;
+  плохой FEC даёт 160 нулей и reset codec перед следующим кадром, без flush очереди.
+- Смена epoch немедленно очищает PCM/interpolation и stereo ping-pong buffers,
+  сохраняя работающий DMA. Foreground проверяет epoch и публикует кадр под одним
+  IRQ guard; decoder/FEC выполняются с прежней маской IRQ вне guard.
+- Gain ×4 с saturation, как Mayhem; DSP `-O2`; GUI/reporting раз в 600 IQ blocks.
+  PCM 640 mono8k и DMA 2×32 stereo24k сохранены, RTOS не добавлена.
+
+Программно проверено: сборка images/dmr/hello с linker ASSERT и проверками
+контейнера/imports/build ID; host GUI и PCM ring (2/2); CallInfo против реального
+класса Mayhem на host и Cortex-M4; QEMU decoder/pipeline/live RX/audio DMA,
+включая PendSV preemption, epoch cancellation, overflow, silent FEC и soft flush.
+Raw PCM побайтно совпадает с сохранённым Mayhem reference: 6 кадров 77fd6bad,
+178 кадров 808b18a7. Stereo gain ×4/interpolation: 86f514f5.
+Генерация новых golden PCM не выполнялась. QEMU не измеряет реальные дедлайны IQ/DMA.
+
+Команды сборки:
+```sh
+cmake --build build --target images -j 4
+python3.11 apps/dmr_voice/build.py
+python3.11 apps/hello/build.py
+```
+Проверки, уже выполненные:
+```sh
+cmake --build build/host --target test_dmr_gui test_pcm_ring -j 4
+ctest --test-dir build/host -R 'pcm_ring|dmr_gui_start' --output-on-failure
+PATH=/tmp/portaos-qemu/build:$PATH python3.11 tools/test_dmr_call.py
+PATH=/tmp/portaos-qemu/build:$PATH python3.11 tools/test_dmr_decoder.py --skip-fixtures
+```
+Ручная загрузка владельцем из проверенной USB-прошивки HackRF в RAM:
+```sh
+hackrf_spiflash -w build/portaos.bin
+```
+Затем перезапуск, заменить dmr_voice.app и hello.app на SD файлами из build/apps.
+Firmware и apps нужны вместе (новый build ID, DspContext 60 B, ABI 2/.app v2).
+BIN — XIP SPI Flash, не DFU RAM. Агент Flash/CPLD/SD не записывал, RF TX не включал.
+
+Файлы: portaos.bin 138528 B; portaos.elf 200612 B; portaos_m4.elf 27372 B;
+dmr.elf 42912 B; dsp.elf 105096 B; dmr_voice.app 82500 B; hello.app 1524 B.
+
+| Банк/образ | Секции, байты |
+|---|---|
+| Flash M4 0x14000000 | vectors/text/build_id/exidx 320/11060/36/8; полный LMA 11680/16384 |
+| Flash M0 0x14004000 | vectors/text/build_id/exidx/init_array 192/121816/36/8/4; полный LMA 122144 |
+| SRAM0 0x10000000 | временный boot ramfunc 220; DSP .code 77944/98304 |
+| SRAM1 0x10080000 | DSP .data/.bss 520/28488; свободно 3760; PSP 8192 по 0x10088000 |
+| AHB0 0x20000000 | M0 .data/.bss/heap/MSP 88/4144/16384/8192 |
+| AHB1 0x20008000 | UI .code 3924; .data/.bss 0 |
+| ETB 0x2000c000 | M0 app stack 8192 |
+| ETB 0x2000e000 | IPC <=256; M4 .data/.rx_copy/.bss/MSP 16/16/592/4096 |
+
+Изменены для переноса: apps/dmr_voice/{call_info.cpp,call_info.hpp,pipeline.cpp,
+pipeline.hpp,live_rx.cpp,live_rx.hpp,receiver.c,receiver.h,main.cpp,build.py},
+platform/lpc4320/{audio_m4.cpp,audio_m4.hpp,pcm_ring.hpp,boot_m4.cpp},
+system/dsp_abi.hpp; tools/dmr_call/check.cpp, tools/dmr_oracle/{pipeline.cpp,
+live_rx.cpp,audio_hw.cpp}, tools/{test_dmr_call.py,test_dmr_decoder.py};
+README.md, TODO.md, TODO_DMR.md, apps/dmr_voice/{CONTAINER.md,DMR_PIPELINE.md,SOURCES.md}.
+Предыдущие изменения mono ring/Test/диагностики остаются в рабочем дереве.
+Применён semantic-c-cpp-spacing после clang-format17; submodules не изменялись,
+commit/push не выполнялись.
+
+Reference: [voice_output.cpp](../portapack-mayhem.strijar/firmware/baseband/dmr/voice_output.cpp),
+[proc_dmr_voice.cpp](../portapack-mayhem.strijar/firmware/baseband/proc_dmr_voice.cpp),
+[rx_thread.cpp](../portapack-mayhem.strijar/firmware/baseband/dmr/rx_thread.cpp),
+[voice_pcm.hpp](../portapack-mayhem.strijar/firmware/baseband/dmr/voice_pcm.hpp),
+[call_info.cpp](../portapack-mayhem.strijar/firmware/baseband/dmr/call_info.cpp).
+Регистры/clock/pinout не менялись; resident DMA lifecycle и память остаются PortaOS.
+Вместо ChibiOS используются PendSV и foreground polling. GUI пока публикует
+signalling периодически, без досрочного Mayhem audio_active event.
+
+Следующий минимальный шаг: аппаратный RX с реальной DMR-передачей и один
+Stop/restart; проверить звук, ID/CC, L/U и отсутствие -51. Это первая аппаратная
+проверка данного переноса, не повтор codec self-test. Исправление симптомов,
+устойчивость realtime и необходимость последующих изменений не подтверждены.
+
+
+## 2026-12-02 — звук подтверждён; audio IRQ перенесён из XIP в RAM
+
+Владелец проверил предыдущий перенос: звук появился, но прерывается,
+U растёт несколько раз в секунду, RX/Copy 2982/315 us. Оба Drop B/C равны 0.
+Это подтверждение live voice, но не устойчивого аудио. RX/Copy содержит
+максимумы с начала RX, а не среднюю загрузку. Отсутствие Drop не доказывает
+полноту AMBE, а U фиксирует опустошение ранее играющего PCM ring.
+
+Найдено отличие от Mayhem: resident audio_dma_irq и RxAudio::consume
+исполнялись из SPI Flash (0x14002574/0x14001a64). В Mayhem DMR baseband,
+включая interpolation/IRQ, загружается в SRAM0 (shadow по 0).
+Эта итерация переносит только эти два участка в уже существующий resident
+RAM copy range .rx_copy; алгоритм и частоты не меняются. Обычные register/timer
+helpers и общий DMA IRQ dispatcher пока остаются в XIP. Это устранение
+конкретного отличия размещения, не доказанный диагноз причины U.
+
+Теперь consume находится по 0x2000e120, audio_dma_irq по 0x2000e244.
+Startup копирует весь диапазон 0x2000e110..0x2000e360 до включения IRQ,
+после RAM probe; app loader эту RAM не переиспользует. MSP остаётся
+0x2000f000..0x20010000, запас между bss и MSP — 2640 B.
+Дополнительный resident RAM расход 576 B. Регистры, DMA descriptors,
+приоритеты IRQ, PCM ring и payload не менялись.
+
+Проверки: новый check_dual_core отклонил предыдущий ELF за XIP audio IRQ;
+после переноса проверяет размещение IRQ/interpolation, LMA/copy bounds и
+прежний запрет Flash calls внутри самого portaos_rx_copy. Все linker ASSERT
+и image/app checks пройдены. QEMU decoder --skip-fixtures: PCM прежний,
+soft flush, starvation, IRQ lifecycle и Stop/restart проходят. QEMU не
+воспроизводит задержки SPIFI на реальном LPC4320, снижение U не подтверждено.
+
+Сборка:
+```sh
+cmake --build build --target images -j 4
+python3.11 apps/dmr_voice/build.py
+python3.11 apps/hello/build.py
+```
+Программная проверка, уже выполнена:
+```sh
+PATH=/tmp/portaos-qemu/build:$PATH python3.11 tools/test_dmr_decoder.py --skip-fixtures
+```
+Ручная загрузка владельцем из проверенной USB-прошивки HackRF в RAM:
+```sh
+hackrf_spiflash -w build/portaos.bin
+```
+Затем перезапуск, заменить dmr_voice.app и hello.app на SD из build/apps
+(изменился firmware build ID). BIN остаётся XIP SPI Flash, не DFU RAM.
+Агент аппаратную загрузку не выполнял, TX не включал.
+
+Размеры: portaos.bin 138528 B; portaos.elf 200612 B; portaos_m4.elf 28296 B;
+dmr.elf 42912 B; dsp.elf 105096 B; dmr_voice.app 82500 B; hello.app 1524 B.
+
+| Банк/образ | Секции, байты |
+|---|---|
+| Flash M4 0x14000000 | vectors/text/build_id/exidx 320/10524/36/8; полный LMA 11720/16384 |
+| Flash M0 0x14004000 | vectors/text/build_id/exidx/init_array 192/121816/36/8/4; полный LMA 122144 |
+| SRAM0 0x10000000 | boot ramfunc 220 временно; DSP .code 77944/98304 |
+| SRAM1 0x10080000 | DSP .data/.bss 520/28488; свободно 3760; PSP 8192 по 0x10088000 |
+| AHB0 0x20000000 | M0 .data/.bss/heap/MSP 88/4144/16384/8192 |
+| AHB1 0x20008000 | UI .code 3924; .data/.bss 0 |
+| ETB 0x2000c000 | M0 app stack 8192 |
+| ETB 0x2000e000 | IPC <=256; M4 .data/.rx_copy/.bss/MSP 16/592/592/4096 |
+
+Изменены: platform/lpc4320/{audio_m4.cpp,m4.ld}, tools/check_dual_core.py,
+README.md, TODO.md, TODO_DMR.md, apps/dmr_voice/DMR_PIPELINE.md.
+C++ оформлен semantic-c-cpp-spacing после clang-format17.
+Submodules не изменялись, commit/push нет.
+Reference: [Mayhem audio IRQ](../portapack-mayhem.strijar/firmware/baseband/dmr/voice_output.cpp),
+[Mayhem DMR linker](../portapack-mayhem.strijar/firmware/baseband/vocoder/dmr_voice.ld),
+[PortaOS startup](platform/lpc4320/startup.S), [resident linker](platform/lpc4320/m4.ld).
+
+Следующий минимальный шаг: на новой сборке одна непрерывная передача;
+сравнить прерывания звука, скорость роста U и RX/Copy при Drop B/C=0.
+Не считать аппаратную проблему исправленной до результата владельца.
+
+
+## 2026-12-02 — U +20 за 10 s; отдельная проверка периода GUI
+
+Владелец сообщил после переноса audio IRQ в RAM: U вырос на 20 за 10 секунд,
+звук прерывается примерно дважды в секунду. Устойчивое аудио не достигнуто;
+нельзя утверждать, что перенос IRQ устранил причину. Ранее Drop B/C были 0.
+
+Частота симптома совпадает с периодом GUI status (600 IQ blocks, около 0.5 s).
+Это корреляция, не доказательство причинности. Подготовлен отдельный
+`build/apps/dmr_voice_slow_status.app`: первая публикация остаётся немедленной,
+последующие GUI updates идут через 6000 blocks (около 5 s без потерь).
+M4 signalling по-прежнему публикуется раз в 600 blocks. Таким образом,
+изменяется только частота перерисовки M0, не RX/audio pipeline.
+
+Сборка:
+```sh
+python3.11 apps/dmr_voice/build.py --slow-status
+```
+Обычная команда без параметра сохраняет период 0.5 s и имя dmr_voice.app.
+Для сравнения создаётся отдельный каталог build/apps/dmr_voice_slow_status;
+обычные ELF/app не заменены. Байт-в-байт проверено совпадение dsp-code.bin
+(77944 B, SHA256 8d3d2d7c762ed93d228c8ab851782367e4c1b0cebc8a2a51a20db9015b659816)
+и dsp-data.bin (520 B) с обычным приложением. Image/import/build-ID checks
+и существующий host GUI test пройдены. Codec/IRQ проверки повторно не запускались.
+
+Загрузка: владельцу достаточно скопировать dmr_voice_slow_status.app на SD
+рядом с обычным приложением и выбрать его в launcher. SPI Flash перепрошивать
+не нужно: используется предыдущая собранная firmware с audio IRQ в RAM.
+Агент SD/Flash не записывал. Это временный вариант для сравнения, не заявленное
+исправление и не возвращение встроенного Test.
+
+Размеры сравниваемого варианта: .app 82508 B, GUI ELF 42920 B, DSP ELF 105096 B.
+Обычный .app остаётся 82500 B. Resident BIN/ELF не менялись:
+portaos.bin 138528 B, portaos.elf 200612 B, portaos_m4.elf 28296 B.
+
+| Банк/образ | Секции, байты |
+|---|---|
+| AHB1 UI | .code 3932 (обычная 3924); .data/.bss 0 |
+| SRAM0 DSP | .code 77944/98304, без изменений |
+| SRAM1 DSP | .data/.bss 520/28488; PSP 8192, без изменений |
+| Flash M4 | vectors/text/build_id/exidx 320/10524/36/8; LMA 11720, без изменений |
+| Flash M0 | vectors/text/build_id/exidx/init_array 192/121816/36/8/4; LMA 122144, без изменений |
+| AHB0 M0 | .data/.bss/heap/MSP 88/4144/16384/8192, без изменений |
+| ETB | app stack 8192; IPC <=256; M4 .data/.rx_copy/.bss/MSP 16/592/592/4096, без изменений |
+
+Изменены: apps/dmr_voice/{main.cpp,build.py}, TODO.md, TODO_DMR.md, README.md.
+C++ — semantic-c-cpp-spacing после clang-format17. Submodules не менялись.
+Аппаратные регистры/clock/pinout не менялись. Reference для сравнения поведения:
+[Mayhem status](../portapack-mayhem.strijar/firmware/baseband/proc_dmr_voice.cpp),
+[Mayhem audio rate](../portapack-mayhem.strijar/firmware/application/audio.cpp),
+[PortaOS GUI pump](system/sd_browser.cpp).
+
+Следующий минимальный шаг — непрерывная передача 15–20 s в slow-status app.
+Сравнить частоту слышимых обрывов и прирост U. Если обрывы остаются около 2/s,
+периодическая перерисовка не объясняет их частоту; если следуют за обновлением
+раз в 5 s, это свидетельство влияния GUI/shared resources, но ещё не локализация
+конкретной шины или функции. Дополнительно запрошен прирост A за 10 s:
+при 24 kHz и 32 stereo words/block ожидается примерно 7500 блоков.
+Новые аппаратные результаты пока не получены; причина underrun не доказана.
+
+
+## 2026-12-02 — убраны live counters, CC/ID только при изменении
+
+Владелец подтвердил: слышимый обрыв совпадает с обновлением счётчиков.
+По его указанию из рабочего GUI удалены IQ/L, Drop B/C, B/P, A/U и RX/Copy.
+Остались CC и source/destination IDs; set_text вызывается только при изменении
+CC, достоверности IDs либо самих достоверных IDs. Изменения счётчиков, фазы
+и скрытых недостоверных IDs не вызывают перерисовку. При утрате достоверности
+показывается `LC IDs: ?`, при неизвестном CC — `CC ?`.
+Volume снова остаётся подписью громкости. Сообщения Start/Stop/error/fatal
+сохранены. Периодического таймера GUI status больше нет. M4 metadata продолжает
+публиковаться с прежней частотой; GUI отображает изменение при получении нового
+snapshot. DSP, IRQ, ABI, firmware и диагностические поля IPC не менялись.
+
+Временный --slow-status и macro удалены, отдельный deployable
+build/apps/dmr_voice_slow_status.app удалён. Старый вариант на SD, если он там
+есть, владелец может удалить. Обычный build снова выпускает только dmr_voice.app.
+
+Сборка:
+```sh
+python3.11 apps/dmr_voice/build.py
+```
+Проверено: imports/container/build ID, существующие GUI lifecycle cases плюс
+новый сценарий с подсчётом реальных DisplayOutput::flush: меняющиеся counters
+и скрытые IDs не вызывают flush, изменения видимого CC/ID/validity вызывают.
+Host dmr_gui_start проходит (9 сценариев). dsp-code.bin и dsp-data.bin побайтно
+совпадают с предыдущей сборкой; QEMU codec/DMA повторно не запускались.
+```sh
+cmake --build build/host --target test_dmr_gui -j 4
+ctest --test-dir build/host -R dmr_gui_start --output-on-failure
+```
+Загрузка: заменить на SD только build/apps/dmr_voice.app. Перепрошивка Flash
+и обновление hello не нужны; build ID firmware прежний. Агент SD/Flash не
+записывал. Стабильный звук после этого изменения пока не подтверждён владельцем.
+
+Размеры: dmr_voice.app 82184 B (−316 B от обычного предыдущего), dmr.elf 42340 B,
+dsp.elf 105096 B. Resident без изменений: portaos.bin 138528 B,
+portaos.elf 200612 B, portaos_m4.elf 28296 B; hello.app 1524 B.
+
+| Банк/образ | Секции, байты |
+|---|---|
+| AHB1 UI | .code 3608 (ранее 3924); .data/.bss 0 |
+| SRAM0 DSP | .code 77944/98304; boot ramfunc 220 временно, без изменений |
+| SRAM1 DSP | .data/.bss 520/28488; PSP 8192, без изменений |
+| Flash M4 | vectors/text/build_id/exidx 320/10524/36/8; LMA 11720, без изменений |
+| Flash M0 | vectors/text/build_id/exidx/init_array 192/121816/36/8/4; LMA 122144, без изменений |
+| AHB0 M0 | .data/.bss/heap/MSP 88/4144/16384/8192, без изменений |
+| ETB | app stack 8192; IPC <=256; M4 .data/.rx_copy/.bss/MSP 16/592/592/4096, без изменений |
+
+Изменены: apps/dmr_voice/{main.cpp,build.py,DMR_PIPELINE.md},
+tools/test_dmr_gui.cpp, README.md, TODO.md, TODO_DMR.md.
+C++ оформлен semantic-c-cpp-spacing после clang-format17.
+Lacon/submodules не менялись, commit/push нет. Аппаратных решений эта итерация
+не меняет. Локальные reference: [Lacon label](lacon/src/widgets/label.cpp),
+[Mayhem status](../portapack-mayhem.strijar/firmware/baseband/proc_dmr_voice.cpp).
+Следующий минимальный шаг — обычный приём с новым .app. Периодический источник
+перерисовки устранён; возможный одиночный обрыв при реальном изменении CC/ID
+или другом действии GUI этим изменением не исключён.
+
+
+## 2026-12-02 — рабочий DMR Voice подтверждён владельцем
+
+После удаления периодической перерисовки счётчиков владелец сообщил:
+«Отлично — починилось» и поручил закоммитить рабочий вариант.
+Зафиксировано аппаратное подтверждение устранения наблюдавшихся прерываний
+звука. CC/ID обновляются только при изменении отображаемых значений.
+Подтверждение относится к проверенному владельцем приёму; отдельные длительные,
+нагрузочные или новые Stop/restart проверки в этой итерации не заявляются.
+
+В коммит включены накопленные изменения переноса pipeline Mayhem, mono8k PCM,
+interpolation в RAM IRQ, удаления встроенного Test, GUI и программных проверок.
+Сейчас изменена только документация о результате владельца; рабочие исходники
+прошивки и приложения не менялись, пересборка и повторные тесты не требуются.
+Submodules не изменялись. Push не запрошен и не выполняется.
+Следующий шаг — дальнейшие улучшения от этого подтверждённого рабочего состояния
+по следующему указанию владельца.

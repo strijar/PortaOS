@@ -27,43 +27,29 @@ extern "C" {
 
 namespace portaos::dmr {
 
-void CallInfo::clear_ids() {
-    source = destination = 0;
+void CallInfo::reset() {
+    source = destination = phase_ = 0;
     valid = private_call = false;
+    boundary();
+}
+
+void CallInfo::select(unsigned phase) {
+    if (phase_ != phase)
+        reset();
+
+    phase_ = phase;
 }
 
 void CallInfo::boundary() {
     dmr_embedded_lc_decoder_reset(&decoder_);
 }
 
-void CallInfo::reset() {
-    *this = {};
-}
-
-void CallInfo::advance(unsigned samples) {
-    if (samples >= Timeout - age_) {
-        reset();
-        return;
-    }
-
-    age_ += samples;
-}
-
-void CallInfo::color(unsigned cc) {
-    if (color_code != int(cc)) {
-        clear_ids();
-        boundary();
-    }
-
-    color_code = int(cc);
-}
-
 void CallInfo::accept(const uint8_t *lc) {
     const unsigned flco = lc[0] & 0x3f;
 
-    clear_ids();
+    valid = false;
 
-    // Only checksum-validated standard group/private LC has these ID fields.
+    // Other feature sets/opcodes do not necessarily carry these ID fields.
 
     if ((lc[0] & 0x80) || lc[1] != 0 || (flco != 0 && flco != 3))
         return;
@@ -74,97 +60,29 @@ void CallInfo::accept(const uint8_t *lc) {
     valid = true;
 }
 
-bool CallInfo::process(const dmr_burst_t &burst) {
-    if (burst.timeslot < 1 || burst.timeslot > 2 || (phase && phase != burst.timeslot))
-        return false;
+void CallInfo::header(const dmr_burst_t &burst) {
+    uint8_t  lc[9];
+    unsigned cc, type;
 
-    if (burst.has_sync && unsigned(burst.sync_kind) >= DMR_SYNC_KIND_COUNT)
-        return false;
+    if (!dmr_full_lc_decode(&burst, lc, &cc, &type))
+        return;
 
-    if (have_last_ && burst.first_sample_index <= last_)
-        return false;
+    select(burst.timeslot);
+    boundary();
 
-    // Selected bursts are 1152 samples apart. Allow timing drift; a missing
-    // selected burst is near 2304 samples, beyond the midpoint.
-
-    if (have_last_ && burst.first_sample_index - last_ > 1728) {
-        clear_ids();
-        boundary();
+    if (type == DMR_DATA_TYPE_TERMINATOR_LC) {
+        reset();
+        return;
     }
 
-    const bool voice_sync = burst.has_sync &&
-                            (burst.sync_kind == DMR_SYNC_BS_VOICE || burst.sync_kind == DMR_SYNC_MS_VOICE);
+    accept(lc);
+}
 
-    if (!phase && !burst.has_sync)
-        return false;
+void CallInfo::embedded(const dmr_emb_t &emb) {
+    dmr_embedded_lc_t lc;
 
-    if (burst.has_sync && !voice_sync) {
-        uint8_t  lc[9];
-        unsigned cc, type;
-
-        clear_ids();
-        boundary();
-
-        if (!dmr_full_lc_decode(&burst, lc, &cc, &type)) {
-            color_code = -1;
-            return false;
-        }
-
-        if (type == DMR_DATA_TYPE_TERMINATOR_LC) {
-            reset();
-            return false;
-        }
-
-        color(cc);
-
-        if (!privacy)
-            accept(lc);
-    } else if (voice_sync) {
-        boundary();
-    } else {
-        dmr_emb_t emb;
-
-        if (!dmr_emb_decode(&burst, &emb)) {
-            color_code = -1;
-            clear_ids();
-            boundary();
-            return false;
-        }
-
-        color(emb.color_code);
-
-        if (emb.privacy != privacy) {
-            clear_ids();
-            boundary();
-        }
-
-        privacy = emb.privacy != 0;
-
-        if (privacy) {
-            clear_ids();
-            boundary();
-        } else {
-            dmr_embedded_lc_t lc;
-            const bool        final = emb.lcss == 2;
-            const bool        ordered = emb.lcss == 1 || emb.lcss == 0 ||
-                                 (emb.lcss == 3 && (decoder_.state == 1 || decoder_.state == 2)) ||
-                                 (final && decoder_.state == 3);
-
-            if (!ordered)
-                clear_ids();
-
-            if (dmr_embedded_lc_decoder_process(&decoder_, &emb, &lc))
-                accept(lc.data);
-            else if (final)
-                clear_ids();
-        }
-    }
-
-    phase = burst.timeslot;
-    last_ = burst.first_sample_index;
-    have_last_ = true;
-    age_ = 0;
-    return (!burst.has_sync || voice_sync) && !privacy;
+    if (dmr_embedded_lc_decoder_process(&decoder_, &emb, &lc))
+        accept(lc.data);
 }
 
 }

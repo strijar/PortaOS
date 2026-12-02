@@ -16,6 +16,9 @@ class Pipeline {
     bool         init(bool audio = true);
     RxSignalling signalling() const;
     void         reset();
+    void         discontinuity();
+    void         execute(const IQ8 *block); // 2048 IQ8 samples, one DMA snapshot.
+    void         set_audio_reset(void (*reset)() noexcept);
     void         sample(IQ16 iq);
     IQ16         block(const IQ8 *input);
     void         burst(const dmr_burst_t &value);
@@ -33,13 +36,21 @@ class Pipeline {
 
   private:
     void        clear_audio();
+    void        reset_voice();
+    void        advance(unsigned samples); // Raw IQ at 2457600 Hz.
+    void        phy_sample(IQ16 iq);
     static void callback(void *context, const dmr_burst_t *value);
 
     alignas(8) uint8_t phy_storage_[3608] {};
     dmr_phy_rx  *phy_ = nullptr;
     Frontend     frontend_;
     uint64_t     last_ = 0;
-    bool         have_last_ = false;
+    unsigned     selected_phase_ = 0;
+    unsigned     silence_samples_ = 2457600 / 2;
+    unsigned     age_ = 2457600;
+    unsigned     settling_ = 0;
+    int          color_code_ = -1;
+    void         (*audio_reset_)() noexcept = nullptr;
     uint8_t      frames_[9][9] {};
     unsigned     head_ = 0, tail_ = 0, count_ = 0;
     uint32_t     generation_ = 0, decoder_generation_ = 0;
@@ -48,11 +59,7 @@ class Pipeline {
     RxSignalling signalling_ {};
 };
 
-// Device self-test: frontend PRNG + short real channelized IQ -> PCM.
-// 0=OK, 1=cancelled, negative=failed. Shared instance avoids stack allocation.
-
 // Reconstruct the one shared instance only while RX/decoder are quiescent.
 Pipeline &fresh_pipeline();
-int       iq_self_test(bool (*stop)());
 
 }

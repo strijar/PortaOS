@@ -144,3 +144,8 @@ add_executable(test_rffc5072 ../test_rffc5072.cpp ../../boards/h4m/rffc5072.cpp)
 target_include_directories(test_rffc5072 PRIVATE ../..)
 target_compile_options(test_rffc5072 PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
 add_test(NAME rffc5072 COMMAND test_rffc5072)
+
+add_executable(test_pcm_ring ../test_pcm_ring.cpp)
+target_include_directories(test_pcm_ring PRIVATE ../..)
+target_compile_options(test_pcm_ring PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
+add_test(NAME pcm_ring COMMAND test_pcm_ring)

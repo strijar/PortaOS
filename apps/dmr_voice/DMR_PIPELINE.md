@@ -2,7 +2,7 @@
 
 ## 1. Область анализа и обозначения
 
-Документ описывает **реализацию в этом репозитории**, а не универсальный DMR-приёмник. Исходная ревизия: `fd78b3b159f108d866931038dfdb2c6832ea447f`, дата анализа: 2026-12-02. Основная аппаратная конфигурация — HackRF One / LPC4320 + PortaPack. Отличия PRALINE приведены отдельно.
+Документ описывает **reference-реализацию Mayhem** из соседнего `../portapack-mayhem.strijar`, а не текущую реализацию PortaOS или универсальный DMR-приёмник. Исходная ревизия: `fd78b3b159f108d866931038dfdb2c6832ea447f`, дата анализа: 2026-12-02. Основная аппаратная конфигурация — HackRF One / LPC4320 + PortaPack. Отличия PRALINE приведены отдельно.
 
 Размеры в байтах; КиБ = 1024 байта. Диапазоны памяти записаны как `[начало, конец)`: конечный адрес не входит в область. «IQ-отсчёт» — одна комплексная пара I/Q, а не один байт.
 
@@ -13,6 +13,25 @@
 * Имеющийся `build/firmware/baseband/baseband_dmr_voice.elf` и `.map` — **пример конкретной сборки**, а не доказательство актуальности всех её адресов. Её `flags.make` содержит прежний путь `portapack-mayhem` и version string `c95f6035`; полноценная пересборка и аппаратные измерения в рамках анализа не выполнялись.
 
 Основные точки входа: [proc_dmr_voice.cpp](firmware/baseband/proc_dmr_voice.cpp), [rx_thread.cpp](firmware/baseband/dmr/rx_thread.cpp), [voice_output.cpp](firmware/baseband/dmr/voice_output.cpp), [UI](firmware/application/external/dmr_voice/ui_dmr_voice.cpp).
+
+Текущий перенос в PortaOS (2026-12-02): очередь 9 AMBE, CallInfo, выбор фазы,
+таймаут 0.5 s, settling 20/2 ms, сохранение FIR при потерях, FEC silence,
+gain ×4, mono PCM 640 samples и интерполяция в DMA IRQ соответствуют описанным
+ниже правилам Mayhem. `reset_audio` очищает PCM без остановки DMA. Вместо
+RX thread работает единственный PendSV owner; вместо EventDispatcher —
+foreground audio loop. Кодек не вызывается из RX/IRQ. DSP собирается с `-O2`.
+
+Адаптеры PortaOS сохранены: фиксированная память/контейнер ABI 2, resident DMA,
+короткие PRIMASK-секции, IRQ wake для RX и polling foreground вместо ChibiOS.
+FIR обрабатывает 2048 IQ через 16 вызовов существующего bit-exact ядра по 128,
+затем передаёт 16 channel samples в PHY. GUI получает signalling каждые 0.5 s
+обработанного IQ; досрочная публикация по audio_active из Mayhem пока не перенесена.
+Карта памяти reference не определяет адреса PortaOS. Владелец подтвердил звук
+и совпадение обрывов с обновлением GUI-счётчиков. Счётчики теперь удалены;
+CC/ID перерисовываются только при изменении отображаемых значений. Resident
+audio IRQ и интерполяция исполняются из RAM. Владелец подтвердил устранение прерываний звука после удаления
+обновляемых счётчиков; команды и результаты — в конце
+[TODO_DMR.md](../../TODO_DMR.md).
 
 ## 2. Схема и скорости данных
 

@@ -21,6 +21,8 @@
 
 #include "receiver.h"
 #include <dmr/phy.h>
+#include <dmr/data.h>
+#include <dmr/embedded.h>
 
 struct dmr_phy_rx* portaos_dmr_init(void* storage, size_t size,
     void (*callback)(void*, const dmr_burst_t*), void* context) {
@@ -32,4 +34,27 @@ void portaos_dmr_reset(struct dmr_phy_rx* rx) { dmr_phy_rx_reset(rx); }
 void portaos_dmr_sample(struct dmr_phy_rx* rx, int16_t i, int16_t q) {
     const float complex sample = (float)i + I * (float)q;
     dmr_phy_rx_process(rx, &sample, 1);
+}
+
+int portaos_dmr_color_code(const dmr_burst_t* burst) {
+    if (!burst->has_sync) {
+        dmr_emb_t emb;
+        return dmr_emb_decode(burst, &emb) ? (int)emb.color_code : -1;
+    }
+
+    if (burst->sync_kind == DMR_SYNC_BS_DATA || burst->sync_kind == DMR_SYNC_MS_DATA) {
+        uint32_t slot = 0;
+
+        for (unsigned i = 0; i < 10; ++i)
+            slot = (slot << 1) | dmr_burst_get_bit(burst->data, 98 + i);
+
+        for (unsigned i = 0; i < 10; ++i)
+            slot = (slot << 1) | dmr_burst_get_bit(burst->data, 156 + i);
+
+        unsigned cc, type;
+
+        if (dmr_slot_type_decode(slot, &cc, &type, NULL)) return (int)cc;
+    }
+
+    return -1;
 }
