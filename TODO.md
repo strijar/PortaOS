@@ -1848,3 +1848,76 @@ interpolation в RAM IRQ, удаления встроенного Test, GUI и �
 Submodules не изменялись. Push не запрошен и не выполняется.
 Следующий шаг — дальнейшие улучшения от этого подтверждённого рабочего состояния
 по следующему указанию владельца.
+
+
+## 2026-12-02 — удалён подмодуль HackRF, бинарное поведение сохранено
+
+По указанию владельца проверены реальные compiler dependencies и удалена
+внешняя зависимость hackrf вместе с требованием вложенного libopencm3.
+Использовались только sgpio.c, gpio_lpc.c и 11 заголовков (7 HackRF + 4
+libopencm3), всего 114460 B исходного C/H. В linked image используются
+sgpio_config, sgpio_set_slice_mode, sgpio_configure, stream enable/disable,
+set_mixer_invert и gpio_write. detected_platform остаётся фиксированным
+PortaOS pre-r6 адаптером. Библиотека libopencm3 не собиралась и не собирается.
+
+Все 13 файлов скопированы без изменения байтов в third_party/hackrf_rx;
+сохранены notices, GPL2/LGPL3/GPL3, исходные ревизии и SHA256 manifest.
+Не импортированы USB/TX, board startup, CPLD/Flash programmers и прочие
+аппаратные подсистемы. Полные необходимые заголовки оставлены без урезания,
+чтобы не менять уже проверенный драйвер. CMake target теперь sgpio_rx_m4;
+oracle test_rx_dma использует те же локальные исходники/заголовки.
+
+Gitlink hackrf, запись .gitmodules и рабочая копия подмодуля удалены.
+.gitmodules теперь содержит только lacon; Lacon не изменялся.
+Git objects прежнего подмодуля в .git/modules не вычищались: это локальная
+история, не зависимость сборки и не часть дерева исходников.
+
+Проверки после удаления checkout:
+```sh
+cmake --build build --target images --clean-first -j 4
+PATH=/tmp/portaos-qemu/build:$PATH python3.11 tools/test_rx_dma.py
+```
+Чистая сборка и image/linker ASSERT прошли. QEMU: SGPIO clock/reset/pinmux,
+slices/start/stop, RX DMA backlog/torn-copy/error, PendSV preemption/FPU,
+cancel/lifetime/restart и изоляция audio channel прошли.
+13 SHA256 совпадают с исходными файлами. Все allocated file-backed sections
+обоих ELF, включая build ID, совпадают с предыдущими. portaos.bin побайтно
+идентичен: SHA256 a403e03edb8f2f215a9a02dac44f306e55cb8f1767066ffaf417b8674ad5dc90.
+Код приложения не менялся; повтор codec/GUI тестов и аппаратного приёма не нужен.
+
+Размеры прежние: portaos.bin 138528 B; portaos.elf 200612 B;
+portaos_m4.elf 28296 B; dmr_voice.app 82184 B; dmr.elf 42340 B;
+dsp.elf 105096 B; hello.app 1524 B.
+
+| Банк/образ | Секции, байты (без изменений) |
+|---|---|
+| Flash M4 | vectors/text/build_id/exidx 320/10524/36/8; LMA 11720/16384 |
+| Flash M0 | vectors/text/build_id/exidx/init_array 192/121816/36/8/4; LMA 122144 |
+| SRAM0 | boot ramfunc 220 временно; DSP .code 77944/98304 |
+| SRAM1 | DSP .data/.bss 520/28488; PSP 8192 |
+| AHB0 | M0 .data/.bss/heap/MSP 88/4144/16384/8192 |
+| AHB1 | DMR UI .code 3608; .data/.bss 0 |
+| ETB | app stack 8192; IPC <=256; M4 .data/.rx_copy/.bss/MSP 16/592/592/4096 |
+
+Для обычной сборки: cmake --build build --target images -j 4;
+приложения при необходимости собираются python3.11 apps/dmr_voice/build.py
+и python3.11 apps/hello/build.py. В этой итерации загрузка на железо не нужна:
+образ и build ID прежние, существующие apps совместимы. Если нужна загрузка
+на другое устройство, прежний ручной маршрут из HackRF USB firmware в RAM:
+```sh
+hackrf_spiflash -w build/portaos.bin
+```
+Это внешний инструмент загрузки, а не зависимость исходников PortaOS.
+Агент SD/Flash/CPLD не записывал, RF TX не включал.
+
+Изменены: .gitmodules, удалён gitlink hackrf, CMakeLists.txt,
+tools/test_rx_dma.py, README.md, TODO.md, TODO_DMR.md,
+apps/dmr_voice/SOURCES.md; добавлен third_party/hackrf_rx (13 исходных файлов,
+3 файла лицензий, README.md и manifest.json). C++ не менялся; upstream C/H
+не переформатировались для сохранения их точной копии.
+Reference: [локальный драйвер](third_party/hackrf_rx/common/sgpio.c),
+[GPIO](third_party/hackrf_rx/common/gpio_lpc.c),
+[Mayhem SGPIO](../portapack-mayhem.strijar/firmware/common/baseband_sgpio.cpp).
+Новых аппаратных решений нет. По дополнительному указанию владельца изменения
+фиксируются отдельным коммитом; push не запрошен. Следующий шаг — дальнейшие
+улучшения от рабочего состояния без внешней зависимости HackRF.

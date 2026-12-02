@@ -506,16 +506,16 @@ MAX2837 readback: исключение регистра 1 из init/tuning пр�
 Остальные исключённые там регистры (25,27,30,31) и ранее не входили в проверяемый
 набор PortaOS. Записи регистра 1 сохранены; полное совпадение readback не требуется.
 
-## Resident SGPIO через подмодуль HackRF
+## Resident SGPIO: локальный набор исходников HackRF
 
 По указанию владельца M4 resident использует непосредственно
-[sgpio.c](../../hackrf/firmware/common/sgpio.c) и
-[gpio_lpc.c](../../hackrf/firmware/common/gpio_lpc.c) из HackRF
+[sgpio.c](../../third_party/hackrf_rx/common/sgpio.c) и
+[gpio_lpc.c](../../third_party/hackrf_rx/common/gpio_lpc.c) из HackRF
 `b80cddb56bbfd01c9a951dc5000826b53f463767`, без изменения исходников.
 Copyright Great Scott Gadgets, Jared Boone, Benjamin Vernoux, Schuyler St. Leger;
-GPL-2.0-or-later, исходные notices сохранены в подмодуле.
-Заголовки libopencm3 — вложенный submodule `cfc2f3451486f6f05cc5e05ff6b5308269980fe3`,
-с собственными notices и [COPYING.LGPL3](../../hackrf/firmware/libopencm3/COPYING.LGPL3).
+GPL-2.0-or-later, исходные notices сохранены в локальных файлах.
+Четыре заголовка libopencm3 взяты из прежнего вложенного submodule `cfc2f3451486f6f05cc5e05ff6b5308269980fe3`,
+с собственными notices и [COPYING.LGPL3](../../third_party/hackrf_rx/libopencm3/COPYING.LGPL3).
 Общая лицензия нового кода PortaOS этим не устанавливается.
 Используются RX single-slice и GPIO Q inversion; pinmux и clocks остаются
 адаптерами PortaOS по Mayhem pre-r6. Внешняя функция detected_platform задаёт
@@ -554,3 +554,14 @@ Copyright (C) 2026 Belousov Oleg aka R1CBU, GPL-2.0-or-later; исходные n
 CallInfo проверяется против исходного класса Mayhem, скомпилированного вместе
 с портом. Raw PCM reference не перегенерировался; новый stereo hash gain ×4:
 `86f514f5`. ChibiOS/EventDispatcher/heap и аппаратные подсистемы целиком не импортировались.
+
+
+## 2026-12-02 — удалена внешняя зависимость HackRF
+
+Подмодуль hackrf удалён по указанию владельца. Его реально используемые два
+C-файла и 11 заголовков перенесены без изменения байтов в third_party/hackrf_rx.
+[Описание и лицензии](../../third_party/hackrf_rx/README.md),
+[исходные пути и SHA256](../../third_party/hackrf_rx/manifest.json).
+Упоминания подмодуля в предыдущей истории описывают прежнюю сборку.
+После чистой сборки без checkout все загружаемые секции и BIN совпадают
+с подтверждённой рабочей версией; build ID не изменён. Lacon не менялся.

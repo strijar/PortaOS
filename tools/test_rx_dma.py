@@ -14,14 +14,14 @@ compiler = args.toolchain / 'arm-none-eabi-g++'
 sources = ['tools/dmr_oracle/startup.S', 'tools/dmr_oracle/rx_dma.cpp',
            'platform/lpc4320/rx_worker_m4.cpp', 'platform/lpc4320/sgpio_m4.cpp', 'platform/lpc4320/rx_dma_m4.cpp', 'platform/lpc4320/rx_copy_m4.S', 'platform/lpc4320/dma_m4.cpp']
 elf = out / 'rx_dma.elf'
-hackrf_flags = ['-DIS_NOT_PRALINE=1', '-I'+str(root/'hackrf/firmware/common'),
-                '-I'+str(root/'hackrf/firmware/libopencm3/include')]
+hackrf_flags = ['-DIS_NOT_PRALINE=1', '-I'+str(root/'third_party/hackrf_rx/common'),
+                '-I'+str(root/'third_party/hackrf_rx/libopencm3/include')]
 sgpio_object = out / 'hackrf_sgpio.o'
 subprocess.run([str(args.toolchain / 'arm-none-eabi-gcc'), '-mcpu=cortex-m4',
                 '-mthumb', '-mfpu=fpv4-sp-d16', '-mfloat-abi=hard', '-Os',
                 '-ffunction-sections', '-fdata-sections', *hackrf_flags,
                 '-include', str(root/'tools/dmr_oracle/hackrf_mmio.h'),
-                '-c', str(root/'hackrf/firmware/common/sgpio.c'),
+                '-c', str(root/'third_party/hackrf_rx/common/sgpio.c'),
                 '-o', str(sgpio_object)], check=True)
 sources.append('boards/h4m/hackrf_platform.cpp')
 subprocess.run([str(compiler), '-mcpu=cortex-m4', '-mthumb', '-mfpu=fpv4-sp-d16',

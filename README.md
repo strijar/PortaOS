@@ -25,9 +25,10 @@ RF TX не включается. SPI Flash, CPLD и SD автоматическ�
 
 ## Сборка и проверка DMR
 
-Нужны подмодули `lacon`, `hackrf` и вложенный `hackrf/firmware/libopencm3`.
-Драйвер SGPIO собирается непосредственно из HackRF; проверенная здесь ревизия
-`b80cddb56bbfd01c9a951dc5000826b53f463767`, libopencm3 `cfc2f345`.
+Нужен только подмодуль `lacon`. Минимальный набор SGPIO/GPIO из HackRF и
+четыре заголовка libopencm3 находятся в [third_party/hackrf_rx](third_party/hackrf_rx/README.md).
+Внешние подмодули HackRF/libopencm3 больше не нужны. Исходники перенесены без
+изменений; образ прошивки побайтно совпадает с рабочим вариантом до переноса.
 
 ```sh
 export PATH=$HOME/toolchain/xpack-arm-none-eabi-gcc-15.2.1-1.1/bin:$PATH
@@ -229,7 +230,8 @@ Stop до сброса ENABLE; окончательная проверка quies
 
 Новый snapshot e031/8a4803ff/61001/100826e4 показывает остановку counters
 после первого слова. Изменение порядка Start/Stop не помогло по повторной
-проверке владельца. Теперь SGPIO работает через драйвер из подмодуля HackRF;
+проверке владельца. Тогда SGPIO был подключён через драйвер HackRF
+(теперь это локальный набор third_party/hackrf_rx);
 владелец подтвердил то же зависание. Source master 1 дал DMA error -42;
 этот путь отменён по схеме шин LPC4320. После DMA bus probes владелец снова
 получил прежний e031. Теперь до DMA проверяется реальный capture SGPIO:

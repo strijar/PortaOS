@@ -22,18 +22,15 @@ endforeach()
 include(cmake/lacon-speed.cmake)
 add_executable(portaos_m4 platform/lpc4320/startup.S platform/lpc4320/boot_m4.cpp
     platform/lpc4320/rx_worker_m4.cpp platform/lpc4320/sgpio_m4.cpp platform/lpc4320/rx_dma_m4.cpp platform/lpc4320/rx_copy_m4.S platform/lpc4320/dispatch_m4.cpp platform/lpc4320/audio_m4.cpp platform/lpc4320/dma_m4.cpp platform/lpc4320/clock_200.cpp platform/lpc4320/ram_probe.cpp platform/lpc4320/app_call.S)
-# Compile the owner's HackRF checkout directly; no upstream startup, USB or TX service.
-if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/hackrf/firmware/libopencm3/include/libopencm3/lpc43xx/sgpio.h")
-    message(FATAL_ERROR "Initialize hackrf and its firmware/libopencm3 submodule")
-endif()
-add_library(hackrf_rx_m4 STATIC
-    hackrf/firmware/common/sgpio.c hackrf/firmware/common/gpio_lpc.c)
-target_include_directories(hackrf_rx_m4 PUBLIC
-    hackrf/firmware/common hackrf/firmware/libopencm3/include)
-target_compile_definitions(hackrf_rx_m4 PUBLIC IS_NOT_PRALINE=1)
-target_compile_options(hackrf_rx_m4 PRIVATE ${m4_flags} -Os -ffunction-sections -fdata-sections)
+# Pinned SGPIO/GPIO sources and header-only definitions; no external HackRF checkout.
+add_library(sgpio_rx_m4 STATIC
+    third_party/hackrf_rx/common/sgpio.c third_party/hackrf_rx/common/gpio_lpc.c)
+target_include_directories(sgpio_rx_m4 PUBLIC
+    third_party/hackrf_rx/common third_party/hackrf_rx/libopencm3/include)
+target_compile_definitions(sgpio_rx_m4 PUBLIC IS_NOT_PRALINE=1)
+target_compile_options(sgpio_rx_m4 PRIVATE ${m4_flags} -Os -ffunction-sections -fdata-sections)
 target_sources(portaos_m4 PRIVATE boards/h4m/hackrf_platform.cpp)
-target_link_libraries(portaos_m4 PRIVATE hackrf_rx_m4)
+target_link_libraries(portaos_m4 PRIVATE sgpio_rx_m4)
 target_compile_options(portaos_m4 PRIVATE ${m4_flags})
 target_link_options(portaos_m4 PRIVATE ${m4_flags} -Wl,--build-id=sha1)
 target_compile_definitions(portaos_m4 PRIVATE PORTAOS_XIP=1 PORTAOS_XIP_AHB_DATA=1 PORTAOS_XIP_FAST_SPIFI=1)
