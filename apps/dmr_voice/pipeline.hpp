@@ -17,6 +17,7 @@ class Pipeline {
     RxSignalling signalling() const;
     void         reset();
     void         discontinuity();
+    void         configure();               // Retune: reset PHY/voice, keep FIR, settle 20 ms.
     void         execute(const IQ8 *block); // 2048 IQ8 samples, one DMA snapshot.
     void         set_audio_reset(void (*reset)() noexcept);
     void         sample(IQ16 iq);

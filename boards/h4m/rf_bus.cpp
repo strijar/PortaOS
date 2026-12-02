@@ -389,6 +389,36 @@ int32_t prepare() noexcept {
     return 0;
 }
 
+static bool tune_rx(uint32_t frequency, uint32_t lna_db, uint32_t vga_db) noexcept {
+    // ReceiverModel offset -Fs/4. Low-band high-side mixer inverts spectrum;
+    // CPLD Q_INVERT corrects it before DSP's e^(-j*pi*n/2) translation.
+
+    const uint32_t analog = frequency - 614400;
+    const uint32_t second = 2650000000u - analog / 7;
+    const uint64_t first = uint64_t(analog) + second;
+
+    return rffc5072::configure(first) && max2837::configure(second, lna_db, vga_db);
+}
+
+int32_t retune_rx(uint32_t frequency, uint32_t lna_db, uint32_t vga_db) noexcept {
+    if (frequency < 100000000u || frequency > 1000000000u ||
+        lna_db > 40 || lna_db % 8 || vga_db > 62 || vga_db % 2)
+        return -8;
+
+    if (!owned || !spi_ready || !tuned || !(reg(0x4000201c) & 1))
+        return -10;
+
+    // Same LO plan as prepare_rx. Keep ADC/sample clocks and SGPIO/DMA alive;
+    // only the analog receivers enter standby during PLL programming.
+
+    if (!tune_rx(frequency, lna_db, vga_db) || !max_rx(true)) {
+        tuned = false;
+        return -9; // Caller must park M4 before RF stop/clock shutdown.
+    }
+
+    return 0;
+}
+
 int32_t prepare_rx(uint32_t frequency, uint32_t lna_db, uint32_t vga_db) noexcept {
     // Initial DMR scope: VHF/UHF, fixed Fs=2.4576 MHz, RF amp/bias off.
     if (frequency < 100000000u || frequency > 1000000000u ||
@@ -400,13 +430,7 @@ int32_t prepare_rx(uint32_t frequency, uint32_t lna_db, uint32_t vga_db) noexcep
     if (result)
         return result;
 
-    // ReceiverModel offset -Fs/4. Low-band high-side mixer inverts spectrum;
-    // CPLD Q_INVERT corrects it before DSP's e^(-j*pi*n/2) translation.
-    const uint32_t analog = frequency - 614400;
-    const uint32_t second = 2650000000u - analog / 7;
-    const uint64_t first = uint64_t(analog) + second;
-
-    if (!rffc5072::configure(first) || !max2837::configure(second, lna_db, vga_db)) {
+    if (!tune_rx(frequency, lna_db, vga_db)) {
         stop();
         return -9;
     }

@@ -107,6 +107,7 @@ bool dsp_start(uint32_t entry, uint32_t stack_begin, uint32_t stack_end, uint32_
     if (!generation)
         ++generation;
 
+    link.rx_configuration = link.rx_configured = 0;
     link.mode = mode;
     link.entry = entry;
     link.stack_begin = stack_begin;
@@ -128,6 +129,30 @@ bool dsp_start(uint32_t entry, uint32_t stack_begin, uint32_t stack_end, uint32_
 
     asm volatile("dmb" ::: "memory");
     return link.result == generation;
+}
+
+bool dsp_rx_configure() noexcept {
+    auto &link = core_link();
+
+    if (!link.running || link.mode != 1 || link.request != link.response ||
+        link.stop_generation == link.generation || link.dsp_result == DspFatal)
+        return false;
+
+    const uint32_t sequence = link.rx_configuration + 1;
+    const uint32_t begin = cycle_count();
+
+    asm volatile("dmb" ::: "memory");
+    link.rx_configuration = sequence;
+    asm volatile("dsb\n sev" ::: "memory");
+
+    while (link.rx_configured != sequence) {
+        if (!link.running || link.dsp_result == DspFatal ||
+            cycle_count() - begin > core_mhz * 100000)
+            return false;
+    }
+
+    asm volatile("dmb" ::: "memory");
+    return true;
 }
 
 bool dsp_stop() noexcept {

@@ -4,7 +4,7 @@
 
 namespace portaos::max2837 {
 
-// Internal M0 second-IF service, called only with RF bus owned and M4 parked.
+// Internal M0 second-IF service, with RF bus owned; initialize only while M4 is parked.
 // Initializes in standby. Neither return value proves PLL lock or RF reception.
 // 0=OK; -(100+reg)=write, -(200+reg)=read, -(300+reg)=mismatch, -400=mode.
 int32_t initialize() noexcept;

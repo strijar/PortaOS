@@ -320,7 +320,7 @@ int pipeline_test() {
     receive(pipe, voice(1, 0));
     receive(pipe, voice(2, 576));
 
-    if (pipe.queued() != 3 || calls != before || pipe.decoded)
+    if (pipe.queued() != 3 || calls != before || pipe.decoded || !(pipe.signalling().flags & portaos::RxCallActive))
         return 86;
 
     if (drain(pipe, hash) != 3 || hash != 0x32b01950 || !empty(pipe))
@@ -338,15 +338,24 @@ int pipeline_test() {
     std::memcpy(header.data, headers[0], 33);
     receive(pipe, header);
 
-    if (!empty(pipe) || !pipe.call.valid || pipe.call.source != 2500693)
+    if (!empty(pipe) || !pipe.call.valid || pipe.call.source != 2500693 || !(pipe.signalling().flags & portaos::RxCallActive))
         return 93;
 
     header.first_sample_index += 1152;
     std::memcpy(header.data, headers[5], 33);
     receive(pipe, header);
 
-    if (!empty(pipe) || pipe.call.valid || (pipe.signalling().flags & 3))
+    if (!empty(pipe) || pipe.call.valid || (pipe.signalling().flags & (3 | portaos::RxCallActive)))
         return 94;
+
+    reset(pipe);
+    receive(pipe, voice(1, 0));
+
+    for (unsigned i = 0; i < 2457600 / 2 / portaos::dmr::Frontend::InputCount; ++i)
+        pipe.sample({ 0, 0 });
+
+    if ((pipe.signalling().flags & portaos::RxCallActive) || !empty(pipe))
+        return 107;
 
     reset(pipe);
     auto broken = voice(1, 0);

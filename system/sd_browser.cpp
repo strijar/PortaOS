@@ -144,8 +144,17 @@ const char *load_app(const portaos::Fat::Entry &file, char (&message)[32], lacon
                 return true;
             };
 
+            const auto retune = [](uint32_t frequency, uint32_t lna, uint32_t vga) -> int32_t {
+                const int32_t result = portaos::rf_bus::retune_rx(frequency, lna, vga);
+
+                if (result)
+                    return result;
+
+                return portaos::dsp_rx_configure() ? 0 : -11;
+            };
+
             portaos::AppGui             gui(root, display, app_pump);
-            const portaos::app::Context context { portaos::app::Abi, sizeof(portaos::app::Context), image.stack_begin, image.stack_end, &gui.api(), portaos::m4_ping, portaos::dsp_status, start, &launch, portaos::audio::prepare, portaos::audio::volume, portaos::rf_bus::prepare_rx, stop };
+            const portaos::app::Context context { portaos::app::Abi, sizeof(portaos::app::Context), image.stack_begin, image.stack_end, &gui.api(), portaos::m4_ping, portaos::dsp_status, start, &launch, portaos::audio::prepare, portaos::audio::volume, portaos::rf_bus::prepare_rx, stop, retune };
             uint32_t                    control, ipsr, psp, msp, mask;
 
             if (!gui.valid())

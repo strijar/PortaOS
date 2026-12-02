@@ -14,9 +14,10 @@ struct Receive {
     Pipeline         *pipeline;
     uint32_t          blocks = 0, missed = 0;
     volatile int32_t  error = 0;
-    uint32_t          epoch = 0;
+    uint32_t          epoch = 0, configuration = 0;
     bool              gap_pending = false;
     unsigned          report_blocks = 0;
+    RxSignalling      reported {};
 };
 
 void receive(void *cookie) noexcept {
@@ -30,6 +31,20 @@ void receive(void *cookie) noexcept {
     for (;;) {
         if (rx.context->stop_requested())
             return;
+
+        const uint32_t configuration = rx.context->rx_configuration();
+
+        if (configuration != rx.configuration) {
+            rx.pipeline->configure();
+            rx.configuration = configuration;
+            rx.report_blocks = 0;
+
+            const RxSignalling signalling = rx.pipeline->signalling();
+
+            rx.reported = signalling;
+            rx.context->publish_signalling(&signalling);
+            rx.context->rx_configured(configuration);
+        }
 
         RxDmaStatus   status {};
         const int32_t copied = rx.context->rx_copy(snapshot, &status);
@@ -47,12 +62,16 @@ void receive(void *cookie) noexcept {
             rx.pipeline->execute(reinterpret_cast<const IQ8 *>(snapshot));
             ++rx.blocks;
 
-            // Mayhem reports at 0.5 s of IQ time. Keep GUI traffic out of
-            // every block while preserving resident block/timing counters.
-            if (++rx.report_blocks == 600) {
-                const RxSignalling signalling = rx.pipeline->signalling();
+            // Publish call edges/identity promptly, as Mayhem does for activity.
+            // M0 decides which labels to redraw; counters alone never redraw.
+            const RxSignalling signalling = rx.pipeline->signalling();
+            const bool         changed = ((signalling.flags ^ rx.reported.flags) & (RxCallActive | 4u)) ||
+                                 signalling.color_code != rx.reported.color_code ||
+                                 signalling.source != rx.reported.source || signalling.destination != rx.reported.destination;
 
+            if (++rx.report_blocks == 600 || changed) {
                 rx.report_blocks = 0;
+                rx.reported = signalling;
                 rx.context->publish_signalling(&signalling);
             }
         }
@@ -126,7 +145,8 @@ int32_t speech(void *cookie, int16_t *output, uint32_t capacity) noexcept {
 int32_t live_rx(const DspContext *context, int16_t *audio) noexcept {
     if (!context || !audio || !context->stop_requested || !context->publish ||
         !context->publish_signalling || !context->rx_start ||
-        !context->rx_copy || !context->rx_stop || !context->audio_pcm_rx || !context->audio_pcm_reset || !context->rx_set_worker)
+        !context->rx_copy || !context->rx_stop || !context->audio_pcm_rx || !context->audio_pcm_reset || !context->rx_set_worker ||
+        !context->rx_configuration || !context->rx_configured)
         return -31;
 
     if (context->stop_requested())

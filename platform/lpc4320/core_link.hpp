@@ -18,6 +18,7 @@ struct CoreLink {
     uint32_t     rx_metrics[4]; // Max copy+DSP us/block, max copy us, backlog drops, unsafe copies.
     RxSignalling signalling;
     uint32_t     audio_metrics[4];
+    uint32_t     rx_configuration, rx_configured; // M0 request / M4 ACK, reset on Start.
 };
 
 inline volatile CoreLink &core_link() noexcept {

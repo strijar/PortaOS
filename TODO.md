@@ -1921,3 +1921,451 @@ Reference: [локальный драйвер](third_party/hackrf_rx/common/sgpi
 Новых аппаратных решений нет. По дополнительному указанию владельца изменения
 фиксируются отдельным коммитом; push не запрошен. Следующий шаг — дальнейшие
 улучшения от рабочего состояния без внешней зависимости HackRF.
+
+
+## 2026-12-02 — блочный курсор частоты DMR Voice
+
+По примеру lacon/examples/spinbox/main.cpp::field стиль применён к
+Part::Cursor/State::Default: непрозрачный фон (BgOpacity=255), светлый блок
+и тёмная цифра. Цвета переиспользуют общий styles.focus темы Brass
+(BgColor #ffd18b, TextColor #131e35); отдельные цвета/стили не дублируются.
+Прежняя подсветка всего Spinbox через Part::Main/Focused снята, обычный фон
+поля остаётся styles.row. Частота, шаг, управление, CC/ID и DSP не менялись.
+
+Изменён apps/dmr_voice/main.cpp (две строки настройки стиля), README.md,
+TODO.md и TODO_DMR.md. C++ проверен по semantic-c-cpp-spacing после clang-format17;
+дополнительные пустые строки внутри единой цепочки настройки не нужны.
+Lacon уже обновлён владельцем до 7d8de295cb86d6ed8cb1440780f9f1427827773c;
+агент его исходники и gitlink не менял. Неотслеживаемый lacon/build не затрагивался.
+Новые тесты для изменения стиля не добавлялись; существующий GUI test прошёл.
+Сборка images и проверки imports/container/build ID прошли. При пересборке
+в M0 вошёл обновлённый Lacon: .text вырос на 1016 B, build ID изменился.
+Приложения пересобраны после firmware, включая hello. Codec/DMA повторно не тестировались.
+
+Сборка:
+```sh
+cmake --build build --target images -j 4
+python3.11 apps/dmr_voice/build.py
+python3.11 apps/hello/build.py
+```
+Проверка:
+```sh
+cmake --build build/host --target test_dmr_gui -j 4
+ctest --test-dir build/host -R dmr_gui_start --output-on-failure
+```
+Установка владельцем из проверенной HackRF USB firmware в RAM:
+```sh
+hackrf_spiflash -w build/portaos.bin
+```
+Затем перезапуск и замена dmr_voice.app и hello.app на SD из build/apps.
+Новый build ID требует согласованного комплекта; один новый .app со старой
+firmware не подходит. BIN — XIP SPI Flash, не DFU RAM. Агент Flash/SD не записывал.
+
+Размеры: portaos.bin 139544 B; portaos.elf 204900 B; portaos_m4.elf 28296 B;
+dmr_voice.app 82216 B; dmr.elf 42652 B; dsp.elf 105096 B; hello.app 1524 B.
+
+| Банк/образ | Секции, байты |
+|---|---|
+| Flash M0 | vectors/text/build_id/exidx/init_array 192/122832/36/8/4; LMA 123160 |
+| Flash M4 | vectors/text/build_id/exidx 320/10524/36/8; LMA 11720/16384 |
+| SRAM0 | boot ramfunc 220 временно; DSP .code 77944/98304 |
+| SRAM1 | DSP .data/.bss 520/28488; PSP 8192 |
+| AHB0 | M0 .data/.bss/heap/MSP 88/4144/16384/8192 |
+| AHB1 | DMR UI .code 3640; .data/.bss 0 |
+| ETB | app stack 8192; IPC <=256; M4 .data/.rx_copy/.bss/MSP 16/592/592/4096 |
+
+Reference: [Spinbox example](lacon/examples/spinbox/main.cpp),
+[cursor rendering](lacon/src/widgets/textarea.cpp), [Brass theme](system/theme.cpp).
+Аппаратные регистры/clock/pinout не менялись. Внешний вид на устройстве ещё не
+подтверждён; следующий минимальный шаг — посмотреть выделение разряда при обычном
+изменении частоты. Специальный повторный RF/audio тест для стиля не запрашивается.
+Коммит и push этой итерацией не выполнялись.
+
+
+## 2026-12-02 — RX при входе и частота на лету без Stop
+
+По указанию владельца DMR запускает RX автоматически после первого GUI pump
+и успешной подготовки codec. Начальная частота остаётся 433.500000 MHz.
+Изменение Spinbox применяется автоматически; ручной Stop перед настройкой
+не нужен, успешный retune не вызывает dsp_stop/dsp_start и не переинициализирует
+DMA. Кнопки RX/Stop/Exit оставлены: Stop останавливает явно, RX возобновляет;
+RX при работающем приёме также не перезапускает поток.
+
+RF сохраняет существующий план двух LO и Fs/4 offset, LNA24/VGA32, 100..1000 MHz.
+prepare_rx и retune_rx используют общий расчёт/запись RFFC5072/MAX2837.
+Live retune не трогает ADC/sample clocks/SGPIO; MAX временно переводится в
+standby при записи PLL, затем возвращается в RX. GPIO Q_INVERT и low-band path
+сохраняются. RF failure не выключает clocks под работающим DMA: GUI сначала
+паркует M4 через штатный Stop.
+
+GUI mute → RF retune → M0 configure sequence → M4 reset ACK → восстановление
+громкости. RX owner сбрасывает PHY/AMBE/PCM/CC/ID, сохраняет FIR и пропускает
+20 ms IQ, как Mayhem DmrVoiceConfigure. Пустой signalling опубликован до ACK;
+старый декодируемый кадр не проходит epoch check. Ожидание ACK ограничено 100 ms.
+Это ACK сброса, не PLL-lock/DMR-lock. При ошибке RF или ACK — mute и штатный Stop
+с сообщением RX tune. Между частотами допустима пауза на настройку/синхронизацию
+и 80 ms PCM prebuffer, без остановки DMA.
+
+Начальный Start ACK может предшествовать готовности RX. Ранний ввод сохраняет
+последнюю частоту до первого IQ block. Несколько изменений до обработки
+объединяются в последнее. При явном Stop изменение поля не включает приём.
+CC/ID по-прежнему обновляются только при изменениях, счётчики не возвращались.
+
+ABI 2 / контейнер v2 сохранены, добавлены callbacks в конце Context/DspContext.
+ARM sizeof: Context 56 B, DspContext 68 B, CoreLink 180/256 B. Configure request
+и ACK сбрасываются на Start; остановка/владение памятью не менялись.
+
+Проверки:
+- Сборка images/dmr/hello, linker ASSERT, M0/M4 ISA/startup/banks, imports и build ID.
+- Host GUI: 13 сценариев, включая автозапуск, early Exit, live retune без Stop/Start,
+  несколько изменений/одно применение, одинаковую частоту, RF/ACK ошибки,
+  ручной Stop/новый RX и изменение во время первоначального запуска.
+- Host MAX2837/RFFC5072: PLL/gain/order/failure checks прошли (3/3 ctest вместе с GUI).
+- Cortex-M4 QEMU: retune во время декодирования старого кадра; старые queued/PCM
+  данные отбрасываются, ACK публикуется с пустым signalling, повторный fixture
+  декодируется в той же RX/audio-сессии. Raw PCM reference и stereo hash прежние.
+- Реальные PLL settling, RF перестройка и ACK timing на устройстве ещё не проверены.
+  M0 timeout/error реакции в GUI проверены mock callback, QEMU проверяет M4 reset.
+
+Сборка:
+```sh
+cmake --build build --target images -j 4
+python3.11 apps/dmr_voice/build.py
+python3.11 apps/hello/build.py
+```
+Проверки, уже выполненные:
+```sh
+cmake --build build/host --target test_dmr_gui test_max2837 test_rffc5072 -j 4
+ctest --test-dir build/host -R 'dmr_gui_start|max2837|rffc5072' --output-on-failure
+PATH=/tmp/portaos-qemu/build:$PATH python3.11 tools/test_dmr_decoder.py --skip-fixtures
+```
+Установка владельцем из проверенной HackRF USB firmware в RAM:
+```sh
+hackrf_spiflash -w build/portaos.bin
+```
+Перезапуск и замена dmr_voice.app и hello.app на SD из build/apps обязательны:
+новые callbacks и build ID требуют согласованного комплекта. BIN остаётся XIP
+SPI Flash, не DFU RAM. Агент Flash/SD/CPLD не записывал, RF TX не включал.
+
+Размеры: portaos.bin 139888 B; portaos.elf 205280 B; portaos_m4.elf 28516 B;
+dmr_voice.app 82720 B; dmr.elf 43120 B; dsp.elf 105248 B; hello.app 1524 B.
+
+| Банк/образ | Секции, байты |
+|---|---|
+| Flash M4 | vectors/text/build_id/exidx 320/10580/36/8; LMA 11776/16384 |
+| Flash M0 | vectors/text/build_id/exidx/init_array 192/123172/36/8/4; LMA 123504 |
+| SRAM0 | boot ramfunc 220 временно; DSP .code 78144/98304 |
+| SRAM1 | DSP .data/.bss 520/28488; свободно 3760; PSP 8192 |
+| AHB0 | M0 .data/.bss/heap/MSP 88/4144/16384/8192 |
+| AHB1 | DMR UI .code 3944; .data/.bss 0 |
+| ETB | app stack 8192; IPC 180/256; M4 .data/.rx_copy/.bss/MSP 16/592/592/4096 |
+
+Изменены для этой задачи: apps/dmr_voice/{main.cpp,live_rx.cpp,pipeline.cpp,
+pipeline.hpp,CONTAINER.md,DMR_PIPELINE.md}, boards/h4m/{rf_bus.cpp,rf_bus.hpp,
+max2837.hpp,rffc5072.hpp}, platform/lpc4320/{platform_m0.cpp,boot_m4.cpp,
+core_link.hpp,m4_payload.hpp}, system/{app_abi.hpp,dsp_abi.hpp,sd_browser.cpp},
+tools/{test_dmr_gui.cpp,test_dmr_decoder.py}, tools/dmr_oracle/live_rx.cpp,
+README.md, TODO.md, TODO_DMR.md. Предыдущий стиль блочного курсора остаётся
+в рабочем дереве. semantic-c-cpp-spacing выполнен после clang-format17.
+Lacon/submodules не менялись, commit/push не выполнялись.
+
+Reference: [Mayhem UI/retune](../portapack-mayhem.strijar/firmware/application/external/dmr_voice/ui_dmr_voice.cpp),
+[Mayhem Configure/settling](../portapack-mayhem.strijar/firmware/baseband/proc_dmr_voice.cpp),
+[существующий RF plan](boards/h4m/rf_bus.cpp),
+[MAX2837](boards/h4m/max2837.cpp), [RFFC5072](boards/h4m/rffc5072.cpp).
+Следующий минимальный шаг: открыть DMR (RX должен начаться сам), поменять частоту
+во время приёма и вернуться на передающую станцию; проверить новый CC/ID/звук,
+затем один Stop/RX. Аппаратный результат этого изменения ещё не подтверждён.
+
+
+## 2026-12-02 — компактный экран DMR Voice
+
+Удалены кнопки RX/Stop, заголовок DMR Voice и постоянные подписи кодека/audio.
+Верхняя строка: `RX MHz:` слева, поле частоты справа; высота поля равна
+Font::line_height(), блочный курсор сохранён. Ниже CC/ID, громкость и Exit.
+Автозапуск RX и live retune сохранены; Exit останавливает/паркует M4 через
+launcher. Ошибки, включая fatal snapshot, выводятся в общей области статуса.
+После ошибки повторный запуск выполняется выходом и входом в приложение.
+
+Изменены в этой итерации: apps/dmr_voice/main.cpp, tools/test_dmr_gui.cpp,
+apps/dmr_voice/CONTAINER.md, README.md, TODO.md, TODO_DMR.md.
+C++: clang-format и последующая проверка semantic-c-cpp-spacing.
+Lacon и аппаратный/DSP код этой итерацией не изменены.
+
+Сборка и адаптированная существующая GUI-проверка прошли:
+```sh
+python3.11 apps/dmr_voice/build.py
+cmake --build build/host --target test_dmr_gui -j4
+ctest --test-dir build/host -R dmr_gui_start --output-on-failure
+```
+Проверены 13 сценариев автозапуска/ошибок/live retune, отсутствие лишних redraw,
+высота поля по метрике шрифта и единственная кнопка Exit. Повторять DSP/RF
+проверки для этой правки не потребовалось. На устройстве новая компоновка
+не проверена; следующий минимальный шаг — посмотреть её при обычном запуске.
+
+Размеры: dmr_voice.app 81924 B (−796 B), dmr.elf 42152 B; dsp.elf 105248 B.
+Resident без изменений: portaos.bin 139888 B, portaos.elf 205280 B,
+portaos_m4.elf 28516 B, hello.app 1524 B.
+
+| Банк/образ | Секции, байты |
+|---|---|
+| Flash M4 | vectors/text/build_id/exidx 320/10580/36/8; LMA 11776/16384 |
+| Flash M0 | vectors/text/build_id/exidx/init_array 192/123172/36/8/4; LMA 123504 |
+| SRAM0 | boot ramfunc 220 временно; DSP .code 78144/98304 |
+| SRAM1 | DSP .data/.bss 520/28488; свободно 3760; PSP 8192 |
+| AHB0 | M0 .data/.bss/heap/MSP 88/4144/16384/8192 |
+| AHB1 | DMR UI .code 3148; .data/.bss 0 |
+| ETB | app stack 8192; IPC 180/256; M4 .data/.rx_copy/.bss/MSP 16/592/592/4096 |
+
+Установка: заменить build/apps/dmr_voice.app на SD вручную. Если предыдущая
+версия resident с live retune ещё не установлена, нужен согласованный комплект:
+```sh
+cmake --build build --target images -j4
+python3.11 apps/dmr_voice/build.py
+python3.11 apps/hello/build.py
+hackrf_spiflash -w build/portaos.bin
+```
+Последнюю команду выполняет владелец из проверенной HackRF USB firmware в RAM,
+затем заменяет оба .app на SD. XIP BIN не предназначен для DFU RAM загрузки.
+Запись Flash/SD/CPLD, RF TX, commit/push не выполнялись.
+
+Reference: [Lacon Spinbox](lacon/examples/spinbox/main.cpp),
+[Textarea/font geometry](lacon/src/widgets/textarea.cpp),
+[Mayhem DMR lifecycle](../portapack-mayhem.strijar/firmware/application/external/dmr_voice/ui_dmr_voice.cpp).
+Новых аппаратных решений здесь нет.
+
+
+## 2026-12-02 — Volume под частотой
+
+Под меткой RX MHz: размещена статическая метка Volume без числового значения.
+Слайдер под полем частоты: x=88, ширина 144, высота Font::line_height();
+между строками 12 px. CC/ID сдвинуты ниже. Callback громкости теперь только
+применяет значение к аудио, не обновляя подпись. Автозапуск/retune не изменены.
+
+Изменены apps/dmr_voice/main.cpp, tools/test_dmr_gui.cpp (ожидаемая подпись),
+README.md, TODO.md, TODO_DMR.md. clang-format и проверка semantic-c-cpp-spacing
+выполнены. Сборка приложения и существующая GUI-проверка прошли:
+```sh
+python3.11 apps/dmr_voice/build.py
+cmake --build build/host --target test_dmr_gui -j4
+ctest --test-dir build/host -R dmr_gui_start --output-on-failure
+```
+Размер dmr_voice.app 81856 B; dmr.elf 42068 B; AHB1 .code 3080 B,
+.data/.bss 0. Остальные банки и образы без изменений относительно таблицы
+предыдущей итерации: DSP .code/.data/.bss 78144/520/28488 B,
+dsp.elf 105248 B; portaos.bin 139888 B; M0/M4 ELF 205280/28516 B.
+
+Установка — вручную заменить build/apps/dmr_voice.app на SD; resident с live
+retune остаётся прежним, перепрошивка для этой правки не нужна. Команды установки
+согласованного resident при необходимости приведены в предыдущем разделе.
+На железе эта компоновка не проверена; следующий шаг — обычный просмотр экрана.
+Аппаратный код и Lacon не менялись, commit/push не выполнялись.
+Reference: [Lacon Slider](lacon/src/widgets/slider.cpp),
+[Mayhem DMR UI](../portapack-mayhem.strijar/firmware/application/external/dmr_voice/ui_dmr_voice.cpp).
+
+
+## 2026-12-02 — видимый бегунок громкости без фокуса
+
+Для Part::Knob/Default использован общий светлый styles.focus (#ffd18b).
+При фокусе остаётся тёмный styles.button: бегунок контрастирует со светлым
+фоном активного слайдера. Новые стили и изменения Lacon не потребовались.
+Изменены apps/dmr_voice/main.cpp, README.md, TODO.md, TODO_DMR.md.
+clang-format и проверка semantic-c-cpp-spacing выполнены.
+
+Сборка `python3.11 apps/dmr_voice/build.py` прошла, imports/build ID проверены.
+Для изменения цвета повторные DSP/GUI тесты не запускались. На устройстве
+цвет ещё не проверен; следующий шаг — посмотреть бегунок при смене фокуса.
+Установка: вручную заменить build/apps/dmr_voice.app на SD, без перепрошивки.
+
+dmr_voice.app 81872 B; dmr.elf 42084 B; AHB1 .code 3096 B, .data/.bss 0.
+Остальные банки без изменений (таблица выше): DSP .code/.data/.bss
+78144/520/28488 B; dsp.elf 105248 B; portaos.bin 139888 B;
+M0/M4 ELF 205280/28516 B. Аппаратных изменений нет.
+Reference: [Lacon Slider](lacon/src/widgets/slider.cpp),
+[общая палитра](system/theme.cpp). Commit/push не выполнялись.
+
+
+## 2026-12-02 — исправлена прозрачность бегунка
+
+Владелец сообщил: предыдущая смена цвета не дала результата. Причина:
+styles.focus задаёт BgColor, но не BgOpacity; у Part::Knob фон оставался
+прозрачным. Добавлен локальный BgOpacity=255 для Knob/Default.
+Host GUI воспроизвёл ошибку проверкой реального RGB565 пикселя в центре
+бегунка до исправления. После исправления проверены светлый бегунок без
+фокуса, тёмный при фокусе и возврат светлого после потери фокуса.
+Все существующие сценарии GUI также прошли. На железе исправление ещё
+не подтверждено; следующий шаг — посмотреть бегунок после замены приложения.
+
+Изменены apps/dmr_voice/main.cpp, tools/test_dmr_gui.cpp, README.md, TODO.md,
+TODO_DMR.md. clang-format и проверка semantic-c-cpp-spacing выполнены.
+Сборка и проверки:
+```sh
+python3.11 apps/dmr_voice/build.py
+cmake --build build/host --target test_dmr_gui -j4
+ctest --test-dir build/host -R dmr_gui_start --output-on-failure
+```
+Установка: вручную заменить build/apps/dmr_voice.app на SD, без перепрошивки.
+Размер app 81896 B, GUI ELF 42108 B; AHB1 .code 3120 B, .data/.bss 0.
+Остальные банки без изменений относительно таблицы компактного экрана выше:
+DSP .code/.data/.bss 78144/520/28488 B, DSP ELF 105248 B;
+portaos.bin 139888 B, M0/M4 ELF 205280/28516 B.
+Reference: [отрисовка частей Lacon](lacon/src/core/object_draw.cpp),
+[значения стилей по умолчанию](lacon/src/core/style.cpp),
+[Slider](lacon/src/widgets/slider.cpp). Lacon и аппаратный код не изменены.
+Commit/push не выполнялись.
+
+
+## 2026-12-02 — скруглённый Slider по примеру Lacon
+
+Перенесена геометрия decorate() из lacon/examples/slider/main.cpp:
+Radius=coord_max и BgOpacity=255 у Main/Indicator/Knob, padding бегунка 5 px
+со всех сторон. Размер дорожки и выравнивание по полю частоты сохранены;
+круглый бегунок выступает за дорожку, как в примере. Цвета из текущих общих
+стилей Brass: row — дорожка, pressed — заполнение, focus — светлый бегунок.
+При фокусе дорожка светлая и бегунок тёмный (row), при нажатии бегунок pressed.
+Для focused Knob используется row вместо button, чтобы Radius=0 из button
+не отменял скругление. Lacon не изменён.
+
+Изменены apps/dmr_voice/main.cpp, README.md, TODO.md, TODO_DMR.md.
+clang-format и semantic-c-cpp-spacing проверены. Сборка и существующая GUI
+проверка, включая видимость бегунка при смене фокуса, прошли:
+```sh
+python3.11 apps/dmr_voice/build.py
+cmake --build build/host --target test_dmr_gui -j4
+ctest --test-dir build/host -R dmr_gui_start --output-on-failure
+```
+Установка: вручную заменить build/apps/dmr_voice.app на SD, без перепрошивки.
+Размер app 82088 B, GUI ELF 42300 B; AHB1 .code 3312 B, .data/.bss 0.
+Другие банки без изменений (таблица компактного экрана выше): DSP .code/.data/
+.bss 78144/520/28488 B, DSP ELF 105248 B; portaos.bin 139888 B,
+M0/M4 ELF 205280/28516 B. Аппаратных изменений нет.
+На устройстве новое оформление ещё не проверено; следующий шаг — просмотр
+при обычном запуске. Commit/push не выполнялись.
+Reference: [Slider example](lacon/examples/slider/main.cpp),
+[Brass palette](system/theme.cpp), [style resolution](lacon/src/core/object_style.cpp).
+
+
+## 2026-12-02 — дорожка и бегунок уменьшены вдвое
+
+По уточнению владельца дорожка уменьшена, а не увеличена: 18 → 9 px.
+Диаметр бегунка 28 → 14 px: высота дорожки 9 и суммарный padding 5 px
+(2 слева/сверху, 3 справа/снизу). Слайдер центрирован по строке Volume,
+ширина 144 и x=88 сохранены. Скругления и цвета без изменений.
+Изменены apps/dmr_voice/main.cpp, README.md, TODO.md, TODO_DMR.md.
+clang-format и semantic-c-cpp-spacing проверены.
+
+Сборка и существующая GUI-проверка прошли:
+```sh
+python3.11 apps/dmr_voice/build.py
+cmake --build build/host --target test_dmr_gui -j4
+ctest --test-dir build/host -R dmr_gui_start --output-on-failure
+```
+Установка: вручную заменить build/apps/dmr_voice.app на SD, без перепрошивки.
+Размер app 82120 B, GUI ELF 42332 B; AHB1 .code 3344 B, .data/.bss 0.
+Другие банки без изменений относительно таблицы компактного экрана выше:
+DSP .code/.data/.bss 78144/520/28488 B, DSP ELF 105248 B;
+portaos.bin 139888 B, M0/M4 ELF 205280/28516 B.
+Аппаратный код и Lacon не менялись. На устройстве размер ещё не проверен;
+следующий шаг — просмотр при обычном запуске. Commit/push не выполнялись.
+Reference: [геометрия Slider](lacon/src/widgets/slider.cpp),
+[пример Slider](lacon/examples/slider/main.cpp).
+
+
+## 2026-12-02 — история пяти вызовов с отложенным сдвигом
+
+Реализованы пять отдельных строк вида `CC:0 12345 -> 323244`, новые сверху.
+При первых полных CC/ID меняется только верхняя строка; нижние четыре остаются
+неподвижными во время вызова. Повторные и изменившиеся статусы не вызывают
+перерисовок: поздние уточнения остаются в RAM до завершения. При окончании
+вызов добавляется только при отличии CC/source/destination от последней записи;
+самая старая из пяти вытесняется. Неизвестные CC/ID не добавляются. История
+сохраняется при retune, но живёт только до выхода из приложения, без записи SD.
+
+M4 передаёт RxCallActive в свободном bit 4 flags. Признак берётся из существующих
+selected_phase/silence_samples и сбрасывается терминатором/reset/таймаутом 0.5 s,
+которые очищают PCM. Публикация signalling при изменениях выполняется сразу
+после блока IQ, а не только через 0.5 s. Формат и размеры ABI/IPC не менялись.
+Это активность вызова, не Mayhem audio_active (состояние очереди/PCM tail).
+
+Выявлено при проверке: Lacon Label::set_text инвалидирует и одинаковый текст.
+Добавлено сравнение до вызова, поэтому повторы не дают даже лишних flush.
+Каждая строка имеет область 224×18; большой общий текстовый Label не используется.
+
+Изменены в этой итерации: apps/dmr_voice/{main.cpp,live_rx.cpp,pipeline.cpp,
+CONTAINER.md,DMR_PIPELINE.md}, system/dsp_abi.hpp, tools/test_dmr_gui.cpp,
+tools/dmr_oracle/pipeline.cpp, README.md, TODO.md, TODO_DMR.md.
+C++ отформатирован clang-format, затем проверен semantic-c-cpp-spacing.
+Lacon не изменён; commit/push и аппаратные записи не выполнялись.
+
+Проверено:
+- Host GUI: 13 сценариев; история, повторы без flush, поздние ID, временная
+  невалидность, отложенные уточнения, смена CC, переполнение пяти записей,
+  вызов без ID, retune и прежние ошибки/lifecycle/видимость слайдера.
+- Во время активного вызова нет LCD flush в области нижних четырёх строк.
+- Cortex-M4 QEMU: активность на voice/header, сброс на terminator и timeout;
+  остальные pipeline/live RX/retune/audio проверки прошли, PCM hashes прежние.
+- Сборка images и app, imports/build ID и linker ASSERT прошли.
+- Resident BIN SHA256 неизменен:
+  `833fb1a077f2ca976d6a1f69f823b9fbfe42a096b4697036ec73cf66d533fb08`.
+
+Команды:
+```sh
+cmake --build build --target images -j4
+python3.11 apps/dmr_voice/build.py
+cmake --build build/host --target test_dmr_gui -j4
+ctest --test-dir build/host -R dmr_gui_start --output-on-failure
+PATH=/tmp/portaos-qemu/build:$PATH python3.11 tools/test_dmr_decoder.py --skip-fixtures
+```
+Установка: вручную заменить build/apps/dmr_voice.app на SD. Перепрошивка
+для этой итерации не нужна: resident BIN и build ID прежние.
+
+Размеры: dmr_voice.app 82436 B; dmr.elf 42696 B; dsp.elf 105248 B;
+portaos.bin 139888 B; portaos.elf 205280 B; portaos_m4.elf 28516 B.
+
+| Банк/образ | Секции, байты |
+|---|---|
+| Flash M4 | vectors/text/build_id/exidx 320/10580/36/8; LMA 11776/16384 |
+| Flash M0 | vectors/text/build_id/exidx/init_array 192/123172/36/8/4; LMA 123504 |
+| SRAM0 | boot ramfunc 220 временно; DSP .code 78248/98304 |
+| SRAM1 | DSP .data/.bss 520/28488; свободно 3760; PSP 8192 |
+| AHB0 | M0 .data/.bss/heap/MSP 88/4144/16384/8192 |
+| AHB1 | DMR UI .code 3556; .data/.bss 0 |
+| ETB | app stack 8192; IPC 180/256; M4 .data/.rx_copy/.bss/MSP 16/592/592/4096 |
+
+History занимает 96 B на M0 app stack плюс четыре обычных Label и их строки
+в существующей GUI heap. Дополнительного framebuffer и очереди между ядрами нет.
+Аппаратный результат ещё не подтверждён: если header пропущен, первая полная
+строка появляется по embedded LC уже во время речи. Следующий минимальный
+шаг — несколько разных и повторных вызовов: проверить звук в начале/конце,
+отсутствие сдвига списка во время речи и порядок последних пяти записей.
+
+Reference: [Mayhem publication](../portapack-mayhem.strijar/firmware/baseband/proc_dmr_voice.cpp),
+[Mayhem lifecycle](../portapack-mayhem.strijar/firmware/baseband/dmr/voice_output.cpp),
+[PortaOS CallInfo](apps/dmr_voice/call_info.cpp),
+[Lacon Label](lacon/src/widgets/label.cpp). Новых аппаратных решений нет.
+
+
+## 2026-12-02 — штатный выход DMR Voice возвращает 0
+
+Обычный Exit и ранний Exit до запуска RX теперь возвращают 0 вместо 42.
+Отрицательные коды ошибок сохранены. По указанию владельца загрузчик не изменён;
+он по-прежнему выводит возвращённый код, теперь APP returned 0. Hello не менялся.
+Владелец подтвердил предыдущую историю вызовов: «То что надо!».
+
+Изменены apps/dmr_voice/{main.cpp,build.py,CONTAINER.md}, tools/test_dmr_gui.cpp,
+TODO.md, TODO_DMR.md. C++: clang-format и проверка semantic-c-cpp-spacing.
+Сборка и GUI-проверка штатного/раннего выхода и ошибочных возвратов прошли:
+```sh
+python3.11 apps/dmr_voice/build.py
+cmake --build build/host --target test_dmr_gui -j4
+ctest --test-dir build/host -R dmr_gui_start --output-on-failure
+```
+Установка: вручную заменить build/apps/dmr_voice.app на SD, без перепрошивки.
+Размеры прежние: app 82436 B, GUI ELF 42696 B, DSP ELF 105248 B;
+AHB1 .code/.data/.bss 3556/0/0 B; SRAM0 DSP .code 78248 B;
+SRAM1 DSP .data/.bss 520/28488 B. Остальные банки — как в таблице истории выше.
+Resident BIN 139888 B, M0/M4 ELF 205280/28516 B, без изменений.
+Аппаратных решений нет; текущий контракт — system/app_abi.hpp,
+обработка возврата — system/sd_browser.cpp (только прочитан).
+Отдельная аппаратная проверка не требуется; следующий обычный Exit покажет 0.
+На устройстве новый код выхода ещё не подтверждён. Commit/push не выполнялись.

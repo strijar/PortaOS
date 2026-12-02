@@ -10,6 +10,9 @@ namespace portaos::rf_bus {
 // Prepare/stop require parked M4. SPI completion does not prove chip presence.
 int32_t prepare() noexcept;
 int32_t prepare_rx(uint32_t frequency, uint32_t lna_db, uint32_t vga_db) noexcept;
+// Live RX only; caller mutes, then requests DMR reset after success.
+// Failure does not stop clocks/DMA: caller must park M4 before stop().
+int32_t retune_rx(uint32_t frequency, uint32_t lna_db, uint32_t vga_db) noexcept;
 bool    enable_rx() noexcept; // Only after successful prepare_rx, M4 still parked.
 bool    stop() noexcept;
 bool    max_read(uint8_t address, uint16_t &value) noexcept;

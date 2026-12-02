@@ -25,12 +25,14 @@ using RxWorker = void (*)(void *) noexcept;
 
 constexpr uint32_t RxDmaBlockWords = 1024; // 2048 IQ8 pairs, four blocks per ring.
 
+constexpr uint32_t RxCallActive = 1u << 4; // Selected call, cleared by terminator/reset/0.5 s timeout.
+
 // Cumulative detections since Start; call fields describe the current selection.
 struct RxSignalling {
     uint32_t bursts = 0, voice_sync = 0, data_sync = 0, accepted = 0;
     uint32_t source = 0, destination = 0;
     int32_t  color_code = -1;
-    uint32_t flags = 0; // Relative phase bits 0..1, valid IDs bit 2, privacy bit 3.
+    uint32_t flags = 0; // Relative phase bits 0..1, valid IDs bit 2, privacy bit 3, call active bit 4.
 };
 
 struct RxDmaStatus {
@@ -65,6 +67,9 @@ struct DspContext {
     int32_t  (*audio_pcm_rx)(int16_t *samples, AudioPcmFill fill, void *cookie, AudioService service) = nullptr;
     // RX owner cancels PCM/interpolation without stopping DMA, like Mayhem.
     void (*audio_pcm_reset)() noexcept = nullptr;
+    // M0 retune sequence; RX owner ACKs after resetting PHY/PCM and signalling.
+    uint32_t (*rx_configuration)() noexcept = nullptr;
+    void     (*rx_configured)(uint32_t sequence) noexcept = nullptr;
 };
 
 // Terminal M4 failure: audio[] is a fatal snapshot; running stays set.

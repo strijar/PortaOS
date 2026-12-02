@@ -203,6 +203,19 @@ bool payload_stop_requested() {
     return link.stop_generation == link.generation;
 }
 
+uint32_t payload_rx_configuration() noexcept {
+    const uint32_t sequence = portaos::core_link().rx_configuration;
+
+    asm volatile("dmb" ::: "memory");
+    return sequence;
+}
+
+void payload_rx_configured(uint32_t sequence) noexcept {
+    asm volatile("dmb" ::: "memory");
+    portaos::core_link().rx_configured = sequence;
+    asm volatile("dsb\n sev" ::: "memory");
+}
+
 void payload_publish(uint32_t frames, uint32_t checksum) {
     portaos::rx_dma_processed();
 
@@ -374,7 +387,7 @@ extern "C" [[noreturn]] void runtime_start() {
                     continue;
                 }
 
-                const DspContext context { 2, sizeof(DspContext), generation, payload_stop_requested, payload_publish, audio_play, audio_stream, rx_start, rx_dma_copy, rx_stop, rx_set_worker, mode, payload_publish_signalling, audio_pcm_rx, audio_pcm_reset };
+                const DspContext context { 2, sizeof(DspContext), generation, payload_stop_requested, payload_publish, audio_play, audio_stream, rx_start, rx_dma_copy, rx_stop, rx_set_worker, mode, payload_publish_signalling, audio_pcm_rx, audio_pcm_reset, payload_rx_configuration, payload_rx_configured };
 
                 // Consume Start's latched IRQ before ACK permits M0 to send Stop.
                 // Payload WFI must sleep until a new TXEV, not spin on Start.

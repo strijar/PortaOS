@@ -105,4 +105,4 @@ run(sys.executable, ROOT / 'tools/check_app_exports.py', '--firmware', args.firm
     '--archive', args.firmware.parent / 'lacon/liblacon_extra.a')
 candidate.replace(out.parent / 'dmr_voice.app')
 run(tool('size'), '-A', out / 'dmr.elf')
-print(f'{out.parent / "dmr_voice.app"}: {(out.parent / "dmr_voice.app").stat().st_size} bytes, expected result 42')
+print(f'{out.parent / "dmr_voice.app"}: {(out.parent / "dmr_voice.app").stat().st_size} bytes, expected result 0')

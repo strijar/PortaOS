@@ -54,8 +54,7 @@ bool Pipeline::init(bool audio) {
     if (!phy_)
         return false;
 
-    reset();
-    settling_ = SampleRate / 50;
+    configure();
     return true;
 }
 
@@ -72,7 +71,8 @@ RxSignalling Pipeline::signalling() const {
     result.source = call.source;
     result.destination = call.destination;
     result.color_code = recent ? color_code_ : -1;
-    result.flags = selected_phase_ | (call.valid && recent ? 4u : 0u);
+    result.flags = selected_phase_ | (call.valid && recent ? 4u : 0u) |
+                   (selected_phase_ && silence_samples_ < SampleRate / 2 ? RxCallActive : 0u);
     return result;
 }
 
@@ -160,6 +160,11 @@ void Pipeline::reset() {
     color_code_ = -1;
     decoded = 0;
     overflow = false;
+}
+
+void Pipeline::configure() {
+    reset();
+    settling_ = SampleRate / 50;
 }
 
 void Pipeline::discontinuity() {

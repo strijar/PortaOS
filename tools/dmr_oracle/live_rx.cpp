@@ -11,7 +11,7 @@ portaos::RxWorker worker;
 void             *worker_cookie;
 unsigned          scenario, copies, streams, stops, copy_calls, decode_probes;
 bool              cancelled, failed, attached;
-uint32_t          missed, published_blocks, published_missed;
+uint32_t          missed, published_blocks, published_missed, configuration, configured;
 
 intptr_t handle;
 bool     eof;
@@ -51,7 +51,7 @@ int32_t copy(uint32_t *snapshot, portaos::RxDmaStatus *status) {
     if (scenario == 2)
         return -3;
 
-    if (scenario == 5) {
+    if ((scenario == 5 || scenario == 8)) {
         if (copies < 24) {
             std::memset(snapshot, 0, portaos::RxDmaBlockWords * 4);
             ++copies;
@@ -116,7 +116,7 @@ int32_t stream(int16_t *audio, portaos::AudioPcmFill fill, void *cookie, portaos
     if (scenario == 7)
         return -8; // Resident audio IRQ failure must remain distinguishable.
 
-    if (scenario == 5) {
+    if ((scenario == 5 || scenario == 8)) {
         while (!eof) {
             const unsigned before = copy_calls;
 
@@ -133,6 +133,31 @@ int32_t stream(int16_t *audio, portaos::AudioPcmFill fill, void *cookie, portaos
 
         if (action)
             return action;
+
+        if (scenario == 8) {
+            // Retune arrives while the first old frame is inside the vocoder.
+            failed |= fill(cookie, audio, portaos::AudioPcmFrame) != 0;
+            failed |= configured != 1 || service(cookie) != portaos::AudioFlush;
+            failed |= fill(cookie, audio, portaos::AudioPcmFrame) != 0;
+            failed |= streams != 1 || stops != 0;
+
+            const uintptr_t close = uintptr_t(handle);
+
+            failed |= file_call(2, &close) != 0;
+
+            const uintptr_t open[] = { uintptr_t(fixture_paths[0]), 1, std::strlen(fixture_paths[0]) };
+
+            handle = file_call(1, open);
+            failed |= handle < 0;
+            copies = 0;
+            eof = false;
+            worker(worker_cookie);
+            failed |= !eof;
+
+            const int next_action = service(cookie);
+
+            failed |= next_action != 0 && next_action != portaos::AudioFlush;
+        }
 
         portaos::PcmRing pcm;
         uint32_t         hash = 2166136261;
@@ -225,10 +250,13 @@ void rx_worker_notify() noexcept {
 // Called at the actual vocoder boundary by the oracle wrapper. The RX worker
 // must now be enabled, unlike during foreground service and PCM interpolation.
 void live_rx_decode_probe() {
-    if (!attached || scenario != 5)
+    if (!attached || (scenario != 5 && scenario != 8))
         return;
 
     const unsigned before = copy_calls;
+
+    if (scenario == 8 && !configuration)
+        ++configuration;
 
     worker(worker_cookie);
     failed |= copy_calls == before;
@@ -238,14 +266,14 @@ void live_rx_decode_probe() {
 extern "C" int32_t dsp_entry(const portaos::DspContext *);
 
 int live_rx_test() {
-    for (scenario = 0; scenario < 8; ++scenario) {
-        copies = streams = stops = missed = published_blocks = published_missed = copy_calls = decode_probes = 0;
+    for (scenario = 0; scenario < 9; ++scenario) {
+        copies = streams = stops = missed = published_blocks = published_missed = copy_calls = decode_probes = configuration = configured = 0;
         cancelled = failed = attached = false;
         signalling = {};
 
         eof = false;
 
-        if (scenario == 5) {
+        if ((scenario == 5 || scenario == 8)) {
             const uintptr_t args[] = { uintptr_t(fixture_paths[0]), 1, std::strlen(fixture_paths[0]) };
 
             handle = file_call(1, args);
@@ -254,7 +282,9 @@ int live_rx_test() {
                 return 115;
         }
 
-        portaos::DspContext context { 2, sizeof(portaos::DspContext), 1, stop_requested, publish, nullptr, nullptr, start, copy, stop, attach, 1, publish_signalling, stream, []() noexcept {} };
+        portaos::DspContext context { 2, sizeof(portaos::DspContext), 1, stop_requested, publish, nullptr, nullptr, start, copy, stop, attach, 1, publish_signalling, stream, []() noexcept {}, []() noexcept { return configuration; }, [](uint32_t sequence) noexcept {
+                failed |= sequence != configuration || signalling.flags || signalling.color_code != -1 || signalling.source;
+                configured = sequence; } };
 
         // Live voice streams PCM; one-shot audio must never be called.
         context.audio_play = [](const uint32_t *, uint32_t) -> int32_t {
@@ -264,14 +294,14 @@ int live_rx_test() {
 
         const int32_t result = dsp_entry(&context);
 
-        if (scenario == 5) {
+        if ((scenario == 5 || scenario == 8)) {
             const uintptr_t close = uintptr_t(handle);
 
             if (file_call(2, &close))
                 return 115;
         }
 
-        if (scenario == 5 && (decode_probes != 3))
+        if ((scenario == 5 || scenario == 8) && (decode_probes != (scenario == 8 ? 4u : 3u)))
             return 119;
 
         const int32_t expected = scenario == 2 ? -43 : scenario == 3 ? -46

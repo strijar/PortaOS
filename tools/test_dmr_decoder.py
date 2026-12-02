@@ -65,7 +65,7 @@ else:
     assert 'Resident IRQ1/SysTick, unmasked payload and masked park OK' in text, text
     print('Resident IRQ1/SysTick, unmasked payload and masked park OK')
     print('IQ8 pipeline PCM/lifecycle OK')
-    print('Live RX voice: recorded IQ -> PCM 86f514f5, prebuffer/flush/RX/audio error/cancel/stop OK')
+    print('Live RX voice: recorded IQ -> PCM 86f514f5, prebuffer/flush/live retune/in-flight discard/RX/audio error/cancel/stop OK')
     print('Mono PCM ring/DMA: prebuffer, starvation, flush before publication, stop/restart, errors and timeout OK')
     print('M4 payload/PCM/PSP, FIFO/codec restart, streaming/end/underrun/late-link/error/cancel/service/flush OK')
     assert pcm[:1920] == golden.read_bytes(), 'PCM differs from original Mayhem reference'
