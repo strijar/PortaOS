@@ -21,13 +21,25 @@ foreach(target lacon lacon_extra)
 endforeach()
 include(cmake/lacon-speed.cmake)
 add_executable(portaos_m4 platform/lpc4320/startup.S platform/lpc4320/boot_m4.cpp
-    platform/lpc4320/audio_m4.cpp platform/lpc4320/clock_200.cpp platform/lpc4320/ram_probe.cpp platform/lpc4320/app_call.S)
+    platform/lpc4320/rx_worker_m4.cpp platform/lpc4320/sgpio_m4.cpp platform/lpc4320/rx_dma_m4.cpp platform/lpc4320/rx_copy_m4.S platform/lpc4320/dispatch_m4.cpp platform/lpc4320/audio_m4.cpp platform/lpc4320/dma_m4.cpp platform/lpc4320/clock_200.cpp platform/lpc4320/ram_probe.cpp platform/lpc4320/app_call.S)
+# Compile the owner's HackRF checkout directly; no upstream startup, USB or TX service.
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/hackrf/firmware/libopencm3/include/libopencm3/lpc43xx/sgpio.h")
+    message(FATAL_ERROR "Initialize hackrf and its firmware/libopencm3 submodule")
+endif()
+add_library(hackrf_rx_m4 STATIC
+    hackrf/firmware/common/sgpio.c hackrf/firmware/common/gpio_lpc.c)
+target_include_directories(hackrf_rx_m4 PUBLIC
+    hackrf/firmware/common hackrf/firmware/libopencm3/include)
+target_compile_definitions(hackrf_rx_m4 PUBLIC IS_NOT_PRALINE=1)
+target_compile_options(hackrf_rx_m4 PRIVATE ${m4_flags} -Os -ffunction-sections -fdata-sections)
+target_sources(portaos_m4 PRIVATE boards/h4m/hackrf_platform.cpp)
+target_link_libraries(portaos_m4 PRIVATE hackrf_rx_m4)
 target_compile_options(portaos_m4 PRIVATE ${m4_flags})
 target_link_options(portaos_m4 PRIVATE ${m4_flags} -Wl,--build-id=sha1)
 target_compile_definitions(portaos_m4 PRIVATE PORTAOS_XIP=1 PORTAOS_XIP_AHB_DATA=1 PORTAOS_XIP_FAST_SPIFI=1)
 add_executable(portaos platform/lpc4320/startup_m0.S platform/lpc4320/app_call_m0.S
     platform/lpc4320/platform_m0.cpp platform/lpc4320/runtime.cpp
-    boards/h4m/audio.cpp boards/h4m/lcd.cpp boards/h4m/sd.cpp boards/h4m/controls.cpp boards/h4m/input.cpp
+    boards/h4m/rffc5072.cpp boards/h4m/max2837.cpp boards/h4m/rf_bus.cpp boards/h4m/sample_clock.cpp boards/h4m/clock_bus.cpp boards/h4m/audio.cpp boards/h4m/lcd.cpp boards/h4m/sd.cpp boards/h4m/controls.cpp boards/h4m/input.cpp
     storage/fat.cpp storage/app_image.cpp storage/app_load.cpp
     system/main.cpp system/theme.cpp system/app_gui.cpp system/sd_browser.cpp
     fonts/jetbrains_12.cpp fonts/jetbrains_16.cpp)

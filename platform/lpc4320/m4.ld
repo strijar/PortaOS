@@ -45,7 +45,11 @@ SECTIONS {
     } > RAM AT > IMAGE
 
     __data_load = LOADADDR(.data);
-    __image_end = LOADADDR(.data) + SIZEOF(.data);
+    __image_end = LOADADDR(.rx_copy) + SIZEOF(.rx_copy);
+    .rx_copy : ALIGN(4) {
+        __rx_copy_start = .; *(.rx_copy) . = ALIGN(4); __rx_copy_end = .;
+    } > RAM AT > IMAGE
+    __rx_copy_load = LOADADDR(.rx_copy);
     .bss (NOLOAD) : ALIGN(8) {
         __bss_start = .; *(.bss*) *(COMMON) . = ALIGN(8); __bss_end = .;
     } > RAM
@@ -76,3 +80,6 @@ ASSERT(__boot_stack_bottom >= 0x10080000 && __boot_stack_top <= 0x1008a000, "Boo
 ASSERT((__boot_stack_top & 7) == 0, "Boot stack alignment")
 
 ASSERT(SIZEOF(.build_id) == 0 || SIZEOF(.build_id) == 36, "Expected GNU SHA1 build-id")
+
+ASSERT(__rx_copy_start >= __data_end && __rx_copy_end <= __bss_start, "Resident RX code overlaps data")
+ASSERT((__rx_copy_start & 3) == 0 && (__rx_copy_end & 3) == 0, "RX code copy requires word alignment")

@@ -64,11 +64,14 @@ flags = ['-mcpu=cortex-m4', '-mthumb', '-mfpu=fpv4-sp-d16', '-mfloat-abi=hard',
          '-fno-asynchronous-unwind-tables', '-I'+str(ROOT), '-I'+str(ROOT/'apps/dmr_voice/phy/include'), '-I'+str(ROOT/'apps/dmr_voice/phy/src'), '-Wa,-I'+str(ROOT)]
 objects = []
 for name in ['dsp.cpp', 'vocoder/decoder.cpp', 'vocoder/vocoder_rx.S',
-             'vocoder/vocoder_common.S', 'ambe_fec.c', 'pipeline.cpp', 'iq_test.cpp', 'iq_fixture.S', 'frontend.cpp', 'call_info.cpp', 'receiver.c', 'phy/src/burst.c', 'phy/src/data.c', 'phy/src/embedded.c', 'phy/src/voice.c', 'phy/src/phy/rx.c', 'phy/src/phy/discriminator.c', 'phy/src/phy/matched_filter.c', 'phy/src/phy/sync.c', 'phy/src/phy/sync_detector.c']:
+             'vocoder/vocoder_common.S', 'ambe_fec.c', 'pipeline.cpp', 'live_rx.cpp', 'iq_test.cpp', 'iq_fixture.S', 'frontend.cpp', 'call_info.cpp', 'receiver.c', 'phy/src/burst.c', 'phy/src/data.c', 'phy/src/embedded.c', 'phy/src/voice.c', 'phy/src/phy/rx.c', 'phy/src/phy/discriminator.c', 'phy/src/phy/matched_filter.c', 'phy/src/phy/sync.c', 'phy/src/phy/sync_detector.c']:
     source = ROOT / 'apps/dmr_voice' / name
     obj = out / (source.name + '.o')
     compiler = tool('gcc') if source.suffix == '.c' else tool('g++')
     extra = [] if source.suffix in ('.c', '.S') else ['-std=c++17', '-fno-exceptions', '-fno-rtti']
+    # Optimize the high-rate decimator for speed; keep the rest size-optimized.
+    if name == 'frontend.cpp':
+        extra += ['-O3']
     run(compiler, *flags, *extra, '-c', source, '-o', obj)
     objects.append(obj)
 run(tool('g++'), *flags, '-nostdlib', '-T', ROOT/'apps/dmr_voice/dsp.ld',

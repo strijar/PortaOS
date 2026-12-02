@@ -4,6 +4,7 @@
 #include "frames.hpp"
 #include "speech.hpp"
 #include "pipeline.hpp"
+#include "live_rx.hpp"
 
 namespace {
 
@@ -33,59 +34,51 @@ struct Speech {
     unsigned                   frame = 0;
     uint32_t                   checksum = 2166136261;
     int32_t                    previous = 0;
+    int16_t                    pcm[160] {};
+    unsigned                   position = 160;
+    bool                       ended = false;
 };
 
 int32_t fill_speech(void *cookie, uint32_t *output, uint32_t capacity) noexcept {
     auto    &speech = *static_cast<Speech *>(cookie);
     unsigned count = 0;
-    int16_t  pcm[160];
 
-    while (speech.frame < SpeechFrameCount && capacity - count >= 480) {
+    if (capacity % 3)
+        return -1;
+
+    while (capacity - count >= 3 && !speech.ended) {
         if (speech.context->stop_requested())
             return 0;
 
-        dmr_vocoder::decode(speech_frames[speech.frame++], pcm);
+        if (speech.position == 160 && speech.frame < SpeechFrameCount) {
+            dmr_vocoder::decode(speech_frames[speech.frame++], speech.pcm);
+            speech.position = 0;
+        }
 
-        for (int16_t sample : pcm) {
+        int32_t next = 0;
+
+        if (speech.position < 160) {
+            const int16_t sample = speech.pcm[speech.position++];
+
             speech.checksum = (speech.checksum ^ uint8_t(sample)) * 16777619;
             speech.checksum = (speech.checksum ^ uint8_t(uint16_t(sample) >> 8)) * 16777619;
-
-            int32_t next = int32_t(sample) * 2;
+            next = int32_t(sample) * 2;
 
             if (next > 32767)
                 next = 32767;
 
             if (next < -32768)
                 next = -32768;
-
-            for (int phase = 1; phase <= 3; ++phase) {
-                int32_t value = speech.previous + (next - speech.previous) * phase / 3;
-
-                if (value > 32767)
-                    value = 32767;
-
-                if (value < -32768)
-                    value = -32768;
-
-                const uint16_t packed = int16_t(value);
-
-                output[count++] = uint32_t(packed) | (uint32_t(packed) << 16);
-            }
-
-            speech.previous = next;
-        }
-    }
-
-    if (count && speech.frame == SpeechFrameCount) {
-        // The fixture ends in a partial block; ramp to guard silence.
-        if (capacity - count < 3)
-            return -1;
+        } else
+            speech.ended = true; // Emit the final three-sample ramp exactly once.
 
         for (int phase = 1; phase <= 3; ++phase) {
-            const uint16_t packed = int16_t(speech.previous - speech.previous * phase / 3);
+            const uint16_t packed = int16_t(speech.previous + (next - speech.previous) * phase / 3);
 
             output[count++] = uint32_t(packed) | (uint32_t(packed) << 16);
         }
+
+        speech.previous = next;
     }
 
     if (count)
@@ -93,6 +86,39 @@ int32_t fill_speech(void *cookie, uint32_t *output, uint32_t capacity) noexcept 
             output[count++] = 0;
 
     return count;
+}
+
+struct Tone {
+    const portaos::DspContext *context;
+    unsigned                   position = 0;
+};
+
+int32_t fill_tone(void *cookie, uint32_t *output, uint32_t capacity) noexcept {
+    auto &tone = *static_cast<Tone *>(cookie);
+
+    if (tone.context->stop_requested() || tone.position == 2403)
+        return 0;
+
+    constexpr int16_t wave[24] = { 0, 1060, 2048, 2896, 3547, 3956, 4096, 3956, 3547, 2896, 2048, 1060, 0, -1060, -2048, -2896, -3547, -3956, -4096, -3956, -3547, -2896, -2048, -1060 };
+
+    for (unsigned index = 0; index < capacity; ++index) {
+        uint16_t value = 0;
+
+        if (tone.position < 2403) {
+            const unsigned position = tone.position++;
+
+            if (position < 2400) {
+                const unsigned fade = position < 24 ? position : position >= 2376 ? 2399 - position
+                                                                                  : 24;
+
+                value = int16_t(int32_t(wave[position % 24]) * int32_t(fade) / 24);
+            }
+        }
+
+        output[index] = uint32_t(value) | (uint32_t(value) << 16);
+    }
+
+    return capacity;
 }
 
 }
@@ -106,20 +132,15 @@ extern "C" int32_t dsp_entry(const portaos::DspContext *context) {
     if (context->stop_requested())
         return 0;
 
-    // Brief reference tone makes audio bring-up audible even with quiet AMBE fixtures.
-    constexpr int16_t tone[24] = { 0, 1060, 2048, 2896, 3547, 3956, 4096, 3956, 3547, 2896, 2048, 1060, 0, -1060, -2048, -2896, -3547, -3956, -4096, -3956, -3547, -2896, -2048, -1060 };
+    if (context->mode == 1)
+        return portaos::dmr::live_rx(context, audio_samples);
 
-    for (unsigned i = 0; i < 2400; ++i) {
-        const unsigned fade = i < 24 ? i : i >= 2376 ? 2399 - i
-                                                     : 24;
-        const uint16_t value = int16_t(int32_t(tone[i % 24]) * int32_t(fade) / 24);
+    if (context->mode)
+        return -1;
 
-        audio_samples[i] = uint32_t(value) | (uint32_t(value) << 16);
-    }
-
-    audio_samples[2400] = audio_samples[2401] = audio_samples[2402] = 0;
-
-    const int32_t tone_result = context->audio_play(audio_samples, 2403);
+    // Generate the reference tone in the same small buffers as speech.
+    Tone          tone { context };
+    const int32_t tone_result = context->audio_stream(audio_samples, fill_tone, &tone, nullptr);
 
     if (tone_result)
         return tone_result < 0 ? -10 + tone_result : 0;

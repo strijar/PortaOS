@@ -1,3 +1,6 @@
 [submodule "lacon"]
 	path = lacon
 	url = git@github.com:strijar/lacon.git
+[submodule "hackrf"]
+	path = hackrf
+	url = https://github.com/portapack-mayhem/hackrf.git

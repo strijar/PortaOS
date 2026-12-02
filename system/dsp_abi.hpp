@@ -4,31 +4,74 @@
 
 namespace portaos {
 
-constexpr uint32_t AudioBlockWords = 1440;  // 60 ms at 24 kHz.
-constexpr uint32_t AudioStrideWords = 1444; // Gap distinguishes a completed source from the next slot.
+constexpr uint32_t AudioBlockWords = 240;                  // 10 ms at 24 kHz.
+constexpr uint32_t AudioStrideWords = AudioBlockWords + 4; // Gap distinguishes a completed source from the next slot.
 constexpr uint32_t AudioBufferWords = 3 * AudioStrideWords;
 
 // Optional bounded work between DMA polls: 0=continue, AudioFlush=quiesce.
 // Any other value is a service error. Never write published DMA buffers here.
 
-constexpr int32_t            AudioFlush = 2;
+constexpr int32_t AudioFlush = 2;
 using AudioService = int32_t (*)(void *) noexcept;
-using AudioFill = int32_t    (*)(void *, uint32_t *, uint32_t) noexcept; // capacity words, 0=end, negative=error
+using AudioFill = int32_t (*)(void *, uint32_t *, uint32_t) noexcept; // capacity words, 0=end, negative=error
+
+using RxWorker = void (*)(void *) noexcept;
+
+constexpr uint32_t RxDmaBlockWords = 1024; // 2048 IQ8 pairs, four blocks per ring.
+
+// Cumulative detections since Start; call fields describe the current selection.
+struct RxSignalling {
+    uint32_t bursts = 0, voice_sync = 0, data_sync = 0, accepted = 0;
+    uint32_t source = 0, destination = 0;
+    int32_t  color_code = -1;
+    uint32_t flags = 0; // Relative phase bits 0..1, valid IDs bit 2, privacy bit 3.
+};
+
+struct RxDmaStatus {
+    uint32_t completed, missed;
+    int32_t  error;
+};
 
 // No GUI pointers cross cores. M4 callbacks live in resident Flash and are
 // borrowed only for the duration of entry. Stop is cooperative, generation-bound.
 struct DspContext {
     uint32_t abi, size, generation;
-    bool     (*stop_requested)();
-    void     (*publish)(uint32_t frames, uint32_t checksum);
-    int32_t  (*audio_play)(const uint32_t *samples, uint32_t count);
-    int32_t  (*audio_stream)(uint32_t *buffers, AudioFill fill, void *cookie, AudioService service);
+    bool (*stop_requested)();
+    void (*publish)(uint32_t frames, uint32_t checksum);
+    int32_t (*audio_play)(const uint32_t *samples, uint32_t count);
+    int32_t (*audio_stream)(uint32_t *buffers, AudioFill fill, void *cookie, AudioService service);
+    // Fixed pre-r6 2.4576 MHz RX: SGPIO + DMA. Caller prepares RF/sample
+    // clock and compatible CPLD first; no RF/CPLD programming here.
+    // Start: 0=armed. Copy: 1=valid block, 0=none/discarded, negative=error.
+    // Stop: 0=quiescent, negative=retain ring/ownership. One serialized caller;
+    // snapshot/status must not overlap ring or each other. Discard snapshot
+    // unless copy returned 1. Stop halts/disables DMA before stopping SGPIO capture.
+    int32_t (*rx_start)(uint32_t *ring) = nullptr;
+    int32_t (*rx_copy)(uint32_t *snapshot, RxDmaStatus *status) = nullptr;
+    int32_t (*rx_stop)() = nullptr;
+    // Optional RX-only deferred consumer; register before Start from Thread.
+    // PendSV may preempt foreground; DMA IRQ may preempt it. No speech decode,
+    // GUI, blocking, Start/Stop or registration from this callback. It alone
+    // owns rx_copy while attached. Start failure/Stop removes it and pending IRQ.
+    bool (*rx_set_worker)(RxWorker worker, void *cookie) = nullptr;
+    uint32_t mode = 0; // 0=self-test, 1=DMR voice RX.
+    void (*publish_signalling)(const RxSignalling *) = nullptr;
 };
+
+// Terminal M4 failure: audio[] is a fatal snapshot; running stays set.
+// This never acknowledges DMA stop or permits application RAM reuse.
+constexpr int32_t DspFatal = -1000;
 
 struct DspStatus {
     uint32_t generation, running, frames, checksum;
     int32_t  result;
-    uint32_t audio[4] {}; // Diagnostic snapshot, valid only after running becomes zero.
+    // Audio snapshot after park; RX DMA error: control/destination/LLI/config.
+    // Fatal snapshot when result == DspFatal, with running still set.
+    uint32_t audio[4] {};
+    // Live RX diagnostics, cumulative until next Start; not an atomic tuple.
+    uint32_t     rx_metrics[4] {}; // Max worker us/block, max copy us, backlog drops, unsafe copies.
+    RxSignalling signalling {};
+    uint32_t     audio_metrics[4] {}; // Audio TC IRQs, queued 10 ms blocks, starvation words, max IRQ gap us.
 };
 
 }

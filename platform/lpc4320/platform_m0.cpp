@@ -96,10 +96,10 @@ bool dsp_parked() noexcept {
     return parked;
 }
 
-bool dsp_start(uint32_t entry, uint32_t stack_begin, uint32_t stack_end) noexcept {
+bool dsp_start(uint32_t entry, uint32_t stack_begin, uint32_t stack_end, uint32_t mode) noexcept {
     auto &link = core_link();
 
-    if (!dsp_parked())
+    if (mode > 1 || !dsp_parked())
         return false;
 
     uint32_t generation = link.generation + 1;
@@ -107,6 +107,7 @@ bool dsp_start(uint32_t entry, uint32_t stack_begin, uint32_t stack_end) noexcep
     if (!generation)
         ++generation;
 
+    link.mode = mode;
     link.entry = entry;
     link.stack_begin = stack_begin;
     link.stack_end = stack_end;
@@ -163,13 +164,19 @@ bool dsp_status(DspStatus *status) noexcept {
     do {
         before = link.frames;
         asm volatile("dmb" ::: "memory");
+        const int32_t result = link.dsp_result;
+
+        asm volatile("dmb" ::: "memory");
         *status = {
             link.generation,
             link.running,
             before,
             link.checksum,
-            link.dsp_result,
-            {link.audio[0], link.audio[1], link.audio[2], link.audio[3]}
+            result,
+            { link.audio[0], link.audio[1], link.audio[2], link.audio[3] },
+            { link.rx_metrics[0], link.rx_metrics[1], link.rx_metrics[2], link.rx_metrics[3] },
+            { link.signalling.bursts, link.signalling.voice_sync, link.signalling.data_sync, link.signalling.accepted, link.signalling.source, link.signalling.destination, link.signalling.color_code, link.signalling.flags },
+            { link.audio_metrics[0], link.audio_metrics[1], link.audio_metrics[2], link.audio_metrics[3] }
         };
         asm volatile("dmb" ::: "memory");
     } while (before != link.frames);

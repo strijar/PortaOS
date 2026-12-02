@@ -7,12 +7,14 @@
 #include "audio_m4.hpp"
 #include "platform.hpp"
 #include "core_link.hpp"
+#include "dma_m4.hpp"
+#include "interrupts.hpp"
 
 namespace portaos {
 
 namespace {
 
-constexpr uintptr_t dma = 0x40002000, channel = dma + 0x140, i2s = 0x400a2000;
+constexpr uintptr_t dma_base = 0x40002000, channel = dma_base + 0x140, i2s = 0x400a2000;
 // QEMU's MPS2 board has no LPC4320 SRAM1 at 0x10080000. The peripheral
 // oracle uses a separate writable MPS2 RAM window for actual buffer checks.
 
@@ -129,17 +131,29 @@ struct Queue {
         return 0;
     }
 
+    int underrun(unsigned reason) const noexcept {
+        auto &audio = core_link().audio;
+
+        // Capture at the rejecting branch, before halt/cleanup. Tag distinguishes
+        // this layout from RX/fatal snapshots in the same mailbox words.
+        audio[0] = reg(channel);
+        audio[1] = reg(channel + 8);
+        audio[2] = reg(channel + 12);
+        audio[3] = 0xa5000000u | (reason << 16) | (active << 8) | tail;
+        return -5;
+    }
+
     int poll() noexcept {
         const int current = slot();
 
         if (current < 0)
-            return ended && active == tail ? 0 : -5;
+            return ended && active == tail ? 0 : underrun(1);
 
         if (current == int(active))
             return 0;
 
         if (current != int((active + 1) % 3))
-            return -5; // Guard silence or missed a whole block: underrun.
+            return underrun(2); // Poll skipped a whole PCM slot.
 
         const unsigned free = active;
 
@@ -161,7 +175,7 @@ struct Queue {
             return -6;
 
         if (slot() != int(active))
-            return -5;
+            return underrun(3);
 
         if (!count) {
             ended = true;
@@ -180,6 +194,88 @@ struct Queue {
     }
 } queue;
 
+// Mayhem dmr/voice_output.cpp: two 32-word DMA buffers, fed in the DMA ISR.
+// Producer owns the existing three 240-word PCM blocks. No app callback in IRQ.
+struct RxAudio {
+    static constexpr unsigned Words = 32;
+    Descriptor                descriptors[2];
+    uint32_t                  samples[2][Words];
+    volatile unsigned         ready;
+    unsigned                  read, write, offset;
+    volatile bool             ended, drained, enabled;
+    bool                      final[2];
+    volatile int              error;
+    uint32_t                  last_irq;
+
+    void consume(unsigned index) noexcept {
+        for (unsigned i = 0; i < Words; ++i) {
+            uint32_t value = 0;
+
+            if (ready && !drained) {
+                value = queue.buffers[read * AudioStrideWords + offset];
+
+                if (++offset == AudioBlockWords) {
+                    offset = 0;
+                    read = (read + 1) % 3;
+                    --ready;
+                }
+            } else if (!ended && !drained)
+                ++core_link().audio_metrics[2];
+
+            samples[index][i] = value;
+        }
+
+        final[index] = ended && !ready;
+    }
+
+    void prepare() noexcept {
+        core_link().audio_metrics[1] += queue.queued;
+
+        ready = queue.queued;
+        read = offset = 0;
+        write = queue.queued % 3;
+        ended = queue.ended;
+        drained = enabled = false;
+        error = 0;
+
+        for (unsigned i = 0; i < 2; ++i) {
+            consume(i);
+            descriptors[i] = { reinterpret_cast<uint32_t>(samples[i]), i2s + 8, reinterpret_cast<uint32_t>(&descriptors[1 - i]), transfer_control | Words };
+        }
+    }
+
+    int poll() noexcept {
+        if (error)
+            return error;
+
+        if (ended || ready == 3)
+            return 0;
+
+        // write denotes a released slot; IRQ cannot read it until publication.
+        const int count = queue.fill(queue.cookie, queue.buffers + write * AudioStrideWords, AudioBlockWords);
+        const int action = queue.service_once();
+
+        if (action)
+            return action;
+
+        if (count != 0 && count != int(AudioBlockWords))
+            return -6;
+
+        InterruptGuard guard;
+
+        if (!count) {
+            ended = true;
+        } else {
+            asm volatile("dmb" ::: "memory");
+            write = (write + 1) % 3;
+            ++ready;
+            ++core_link().audio_metrics[1];
+        }
+
+        return error;
+    }
+} rx_audio;
+
 uint32_t ticks() {
     return reg(0x40084008); // Shared TIMER0, 200 MHz.
 }
@@ -196,7 +292,7 @@ bool audio_idle() noexcept {
     return !owned;
 }
 
-static int32_t play(const uint32_t *samples, uint32_t count, Queue *stream) noexcept {
+static int32_t play(const uint32_t *samples, uint32_t count, Queue *stream, bool receive = false) noexcept {
     const uintptr_t address = reinterpret_cast<uintptr_t>(samples);
 
     if (owned || !count || count > 4095 || (address & 3) || address < audio_begin ||
@@ -207,59 +303,60 @@ static int32_t play(const uint32_t *samples, uint32_t count, Queue *stream) noex
     if (stopped())
         return 1;
 
-    reg(0x40051440) = 1; // DMA branch, direct write also works after gating.
+    if (!portaos::dma::ready() || (reg(dma_base + 0x1c) & 4) ||
+        (reg(channel + 16) & ((1u << 17) | 1u)))
+        return -1; // Channel 2 is exclusive; other channels may keep running.
 
-    if (reg(dma + 0x1c))
-        return -1; // No other DMA owner yet; do not reset another transfer.
-
-    const uint32_t previous_mux = reg(0x4004311c);
-
-    reg(0x40053100) = (1u << 19) | ~reg(0x40053150);
-
-    const uint32_t reset_begin = ticks();
-
-    while (!(reg(0x40053150) & (1u << 19)))
-        if (ticks() - reset_begin > 200 * 10000)
-            return -1;
+    const uint32_t mux_mask = 3u << 20;
+    const uint32_t previous_mux = reg(0x4004311c) & mux_mask;
 
     owned = true;
     reg(0x4004311c) = (reg(0x4004311c) & ~(3u << 20)) | (1u << 20);
-    reg(dma + 0x30) = 1; // DMA enable, little endian.
-    reg(dma + 8) = 4;
-    reg(dma + 0x10) = 4;
-    reg(channel) = address;
+    reg(dma_base + 8) = 4;
+    reg(dma_base + 0x10) = 4;
+    if (receive)
+        rx_audio.prepare();
+
+    reg(channel) = receive ? rx_audio.descriptors[0].source : address;
     reg(channel + 4) = i2s + 8;
-    reg(channel + 8) = stream ? stream->descriptors[0].next : 0;
+    reg(channel + 8) = receive ? rx_audio.descriptors[0].next : stream ? stream->descriptors[0].next
+                                                                       : 0;
     // Burst encoding 1 means four words. TX depth 4 in an eight-word FIFO
     // guarantees room for four writes per request; encoding 4 means 32.
-    reg(channel + 12) = count | transfer_control;
-    reg(channel + 16) = (10u << 1) | (10u << 6) | (1u << 11);
+    reg(channel + 12) = (receive ? RxAudio::Words : count) | transfer_control;
+    reg(channel + 16) = (10u << 1) | (10u << 6) | (1u << 11) | (receive ? (1u << 14) | (1u << 15) : 0);
     reg(i2s) = 0x83d9;
     reg(i2s) = 0x83c9;
     reg(i2s + 0x18) = (4u << 16) | 2; // DMAREQ2 TX at depth 4.
 
-    // Masked WFI wakes every 1 ms when an app service is supplied, otherwise
-    // every 10 ms. Callback work must be bounded; no app ISR is installed.
+    // Poll each 10 ms stream slot every 1 ms, including without a service.
+    // One-shot keeps 10 ms wakes. Callback work must be bounded; no app ISR.
     reg(0xe000ed04) = 1u << 25;
-    reg(0xe000e014) = (stream && stream->service ? 200000 : 2000000) - 1;
+    reg(0xe000e014) = (stream ? 200000 : 2000000) - 1;
     reg(0xe000e018) = 0;
     reg(0xe000e010) = 7;
     asm volatile("dsb" ::: "memory");
     // STOP disables FIFO accesses. Start I2S before DMA can issue a write.
     reg(i2s) = 0x3c1; // Run, unmute; M0 still controls codec volume.
     asm volatile("dsb" ::: "memory");
+    if (receive) {
+        rx_audio.last_irq = ticks();
+        rx_audio.enabled = true;
+    }
+
     reg(channel + 16) |= 1;
 
-    uint32_t begin = ticks(), previous_source = reg(channel);
+    uint32_t begin = ticks();
+    uint32_t previous_progress = receive ? core_link().audio_metrics[0] : reg(channel);
     int32_t  result = 0;
 
-    while (stream ? (reg(dma + 0x1c) & 4) : !(reg(dma + 0x14) & 4)) {
+    while (stream ? (reg(dma_base + 0x1c) & 4) : !(reg(dma_base + 0x14) & 4)) {
         if (stopped()) {
             result = 1;
             break;
         }
 
-        if (reg(dma + 0x18) & 4) {
+        if (reg(dma_base + 0x18) & 4) {
             result = -2;
             break;
         }
@@ -270,15 +367,20 @@ static int32_t play(const uint32_t *samples, uint32_t count, Queue *stream) noex
             if (result)
                 break;
 
-            result = stream->poll();
+            result = receive ? rx_audio.poll() : stream->poll();
 
             if (result)
                 break;
 
-            const uint32_t source = reg(channel);
+            if (receive && rx_audio.drained)
+                break;
 
-            if (source != previous_source) {
-                previous_source = source;
+            // Circular DMA may revisit the same source address between polls.
+            // Its completed-block counter proves progress without that alias.
+            const uint32_t progress = receive ? core_link().audio_metrics[0] : reg(channel);
+
+            if (progress != previous_progress) {
+                previous_progress = progress;
                 begin = ticks();
             }
         }
@@ -288,16 +390,31 @@ static int32_t play(const uint32_t *samples, uint32_t count, Queue *stream) noex
             break;
         }
 
+        // Foreground RX has no semaphore/backlog-aware sleep handshake.
+        // A DMA IRQ during service may already have been acknowledged while
+        // more IQ awaits processing. Keep polling in diagnostic RX mode;
+        // IRQs stay enabled and each pass checks Stop and services audio.
+        if (receive)
+            continue;
+
+        // Check Stop with IRQs masked: IRQ1 cannot be consumed between the
+        // mailbox check and WFI. SysTick remains a periodic bounded wake.
+        InterruptGuard guard;
+
         reg(0xe000ed04) = 1u << 25;
-        asm volatile("dsb\n wfi" ::: "memory");
+
+        if (!stopped())
+            asm volatile("dsb\n wfi" ::: "memory");
     }
 
-    if (reg(dma + 0x18) & 4)
+    if ((reg(dma_base + 0x18) & 4) || (receive && rx_audio.error == -2))
         result = -2;
-    else if (!result && stream && (!stream->ended || stream->active != stream->tail))
-        result = -5;
+    else if (!result && receive && !rx_audio.drained)
+        result = -8;
+    else if (!result && stream && !receive && (!stream->ended || stream->active != stream->tail))
+        result = stream->underrun(4);
 
-    if (result < 0) {
+    if (result < 0 && result != -5) {
         auto &link = core_link();
 
         link.audio[0] = reg(channel);
@@ -321,7 +438,12 @@ static int32_t play(const uint32_t *samples, uint32_t count, Queue *stream) noex
         asm volatile("dsb" ::: "memory");
     }
 
-    reg(channel + 16) |= 1u << 18; // Halt, finish any in-flight bus transfer.
+    {
+        InterruptGuard guard;
+
+        rx_audio.enabled = false;
+        reg(channel + 16) = (reg(channel + 16) & ~((1u << 14) | (1u << 15))) | (1u << 18);
+    } // Halt, finish any in-flight bus transfer; no further IRQ buffer access.
 
     const uint32_t halt_begin = ticks();
 
@@ -338,18 +460,16 @@ static int32_t play(const uint32_t *samples, uint32_t count, Queue *stream) noex
     reg(0xe000ed04) = 1u << 25;
     asm volatile("dsb" ::: "memory");
 
-    if ((reg(channel + 16) & (1u << 17)) || (reg(dma + 0x1c) & 4))
+    if ((reg(channel + 16) & (1u << 17)) || (reg(dma_base + 0x1c) & 4))
         return -4; // owned stays true: resident refuses to park/reuse app RAM.
 
     reg(channel + 16) = 0;
     reg(channel) = reg(channel + 4) = reg(channel + 8) = reg(channel + 12) = 0;
-    reg(dma + 8) = 4;
-    reg(dma + 0x10) = 4;
+    reg(dma_base + 8) = 4;
+    reg(dma_base + 0x10) = 4;
     asm volatile("dsb" ::: "memory");
-    reg(dma + 0x30) = 0;
-    reg(0x4004311c) = previous_mux;
-    reg(0x40051440) = 3; // AUTO first, then RUN off (UM10503 13.5.3).
-    reg(0x40051440) = 2;
+    // Preserve RX mux changes made by the service callback while playing.
+    reg(0x4004311c) = (reg(0x4004311c) & ~mux_mask) | previous_mux;
     owned = false;
     return result;
 }
@@ -358,10 +478,10 @@ int32_t audio_play(const uint32_t *samples, uint32_t count) noexcept {
     return play(samples, count, nullptr);
 }
 
-int32_t audio_stream(uint32_t *buffers, AudioFill fill, void *cookie, AudioService service) noexcept {
+static int32_t stream_audio(uint32_t *buffers, AudioFill fill, void *cookie, AudioService service, bool receive) noexcept {
     const uintptr_t address = reinterpret_cast<uintptr_t>(buffers);
 
-    if (owned || !fill || (address & 3) || address < audio_begin ||
+    if (owned || !fill || (receive && !(reg(0xe000e100) & 4)) || (address & 3) || address < audio_begin ||
         address > audio_end - AudioBufferWords * 4)
         return -1;
 
@@ -371,7 +491,7 @@ int32_t audio_stream(uint32_t *buffers, AudioFill fill, void *cookie, AudioServi
     int32_t result = queue.prepare(buffers, fill, cookie, service);
 
     if (!result && queue.queued)
-        result = play(buffers, queue.descriptors[0].control & 0xfff, &queue);
+        result = play(buffers, queue.descriptors[0].control & 0xfff, &queue, receive);
 
     if (!owned) {
         if (result == AudioFlush)
@@ -385,6 +505,65 @@ int32_t audio_stream(uint32_t *buffers, AudioFill fill, void *cookie, AudioServi
     }
 
     return result;
+}
+
+int32_t audio_stream(uint32_t *buffers, AudioFill fill, void *cookie, AudioService service) noexcept {
+    return stream_audio(buffers, fill, cookie, service, false);
+}
+
+int32_t audio_stream_rx(uint32_t *buffers, AudioFill fill, void *cookie, AudioService service) noexcept {
+    return stream_audio(buffers, fill, cookie, service, true);
+}
+
+void audio_dma_irq() noexcept {
+    if (!rx_audio.enabled)
+        return;
+
+    const uint32_t error = reg(dma_base + 0x18) & 4;
+    const uint32_t complete = reg(dma_base + 0x14) & 4;
+
+    if (error) {
+        reg(dma_base + 0x10) = 4;
+        rx_audio.error = -2;
+    }
+
+    if (complete) {
+        reg(dma_base + 8) = 4;
+
+        const uint32_t next = reg(channel + 8) & ~3u;
+        const uint32_t base = reinterpret_cast<uint32_t>(rx_audio.descriptors);
+        const uint32_t now = ticks();
+        auto          &metrics = core_link().audio_metrics;
+        const uint32_t gap_us = (now - rx_audio.last_irq) / 200;
+
+        ++metrics[0];
+
+        if (gap_us > metrics[3])
+            metrics[3] = gap_us;
+
+        // As in Mayhem, next LLI identifies the completed ping-pong buffer.
+        // A whole two-buffer lap is ambiguous: mute instead of replaying PCM.
+        if ((next != base && next != base + sizeof(Descriptor)) ||
+            now - rx_audio.last_irq >= 2u * RxAudio::Words * (200000000u / 24000u)) {
+            rx_audio.error = -8;
+        } else if (!rx_audio.error) {
+            const unsigned index = (next - base) / sizeof(Descriptor);
+
+            if (rx_audio.final[index])
+                rx_audio.drained = true;
+
+            rx_audio.consume(index);
+            asm volatile("dmb" ::: "memory");
+        }
+
+        rx_audio.last_irq = now;
+    }
+
+    if (rx_audio.error) {
+        reg(i2s) |= 1u << 15;
+        reg(channel + 16) &= ~((1u << 14) | (1u << 15));
+        rx_audio.enabled = false;
+    }
 }
 
 }

@@ -10,13 +10,26 @@
 .word __stack_top
 #endif
 .word Reset_Handler
-.rept 13
+.rept 12
 .word Fault_Handler
 .endr
+.word PendSV_Handler
 .word SysTick_Handler
-.rept 64
+.word Fault_Handler
+.word M0APP_IRQHandler
+.word DMA_IRQHandler
+.rept 61
 .word Fault_Handler
 .endr
+
+.weak PendSV_Handler
+.thumb_set PendSV_Handler, Fault_Handler
+
+.weak DMA_IRQHandler
+.thumb_set DMA_IRQHandler, Fault_Handler
+
+.weak M0APP_IRQHandler
+.thumb_set M0APP_IRQHandler, Fault_Handler
 
 .weak SysTick_Handler
 .thumb_set SysTick_Handler, Fault_Handler
@@ -84,7 +97,17 @@ __kernel_data_init:
     ldr r3, [r0], #4
     str r3, [r1], #4
     b 1b
-2:  ldr r1, =__bss_start
+2:  ldr r0, =__rx_copy_load
+    ldr r1, =__rx_copy_start
+    ldr r2, =__rx_copy_end
+10: cmp r1, r2
+    bcs 11f
+    ldr r3, [r0], #4
+    str r3, [r1], #4
+    b 10b
+11: dsb
+    isb
+    ldr r1, =__bss_start
     ldr r2, =__bss_end
     movs r3, #0
 3:  cmp r1, r2
@@ -137,10 +160,19 @@ __kernel_stack_ready:
 .thumb_func
 Fault_Handler:
     cpsid i
-    ldr r0, =__boot_stack_top
-    msr msp, r0
-    movs r0, #8
-    bl portaos_boot_error
+    tst lr, #4
+    ite eq
+    mrseq r0, msp
+    mrsne r0, psp
+    mov r1, lr
+    mrs r2, ipsr
+    /* Use the opposite bank: do not overwrite the captured exception frame. */
+    tst lr, #4
+    ite eq
+    ldreq r3, =__boot_stack_top
+    ldrne r3, =__stack_top
+    msr msp, r3
+    bl portaos_m4_fault
 #if PORTAOS_XIP_AHB_DATA
     /* Exception during the early probe must not write unvalidated AHB bss. */
     mrs r0, msp

@@ -34,9 +34,29 @@ for path, cpu, base, size, stack in [(args.m4, 'v7E-M', 0x14000000, 320, 0x20010
         assert vectors[16 + 11] == symbols['RITIMER_IRQHandler'][0], 'RITIMER is M0 IRQ11'
         assert vectors[15] == symbols['Fault_Handler'][0], 'Unsupported M0 SysTick must not drive input'
     else:
+        vectors = struct.unpack('<80I', elf.section_data(elf.named['.vectors']))
+        assert vectors[18] == symbols['DMA_IRQHandler'][0]
+        assert vectors[18] != symbols['Fault_Handler'][0]
+        assert vectors[17] == symbols['M0APP_IRQHandler'][0]
+        assert vectors[14] == symbols['PendSV_Handler'][0]
+        assert vectors[15] == symbols['SysTick_Handler'][0]
+        assert vectors[15] != symbols['Fault_Handler'][0]
+        assert vectors[17] != symbols['Fault_Handler'][0]
         assert elf.named['.data'][3] == 0x2000e100
         assert symbols['__image_end'][0] <= 0x14004000
         assert symbols['__ramfunc_start'][0] == 0x10000000
+        copy_start = symbols['__rx_copy_start'][0]
+        copy_end = symbols['__rx_copy_end'][0]
+        assert 0x2000e100 <= copy_start < copy_end <= symbols['__bss_start'][0]
+        assert symbols['__data_end'][0] <= copy_start
+        assert copy_start <= (symbols['portaos_rx_copy'][0] & ~1) < copy_end
+        copy_load = symbols['__rx_copy_load'][0]
+        assert 0x14000000 <= copy_load < copy_load + copy_end - copy_start <= symbols['__image_end'][0]
+
+copy_text = subprocess.check_output([args.objdump, '-d', '-j', '.rx_copy', args.m4], text=True)
+assert 'ldmia' in copy_text and 'stmia' in copy_text
+assert not re.search(r'\bblx?\s', copy_text), 'Resident RX copy must not call Flash'
+assert not re.search(r'\b(?:140|141)[0-9a-f]{5}\b', copy_text), 'Flash reference in resident RX copy'
 
 text = subprocess.check_output([args.objdump, '-d', '-j', '.ramfunc', args.m4], text=True)
 assert '<portaos_clock_200>:' in text

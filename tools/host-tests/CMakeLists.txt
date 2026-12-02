@@ -129,3 +129,18 @@ target_include_directories(test_dmr_gui PRIVATE ../..)
 target_link_libraries(test_dmr_gui PRIVATE lacon)
 target_compile_options(test_dmr_gui PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
 add_test(NAME dmr_gui_start COMMAND test_dmr_gui)
+
+add_executable(test_sample_clock ../test_sample_clock.cpp ../../boards/h4m/sample_clock.cpp)
+target_include_directories(test_sample_clock PRIVATE ../..)
+target_compile_options(test_sample_clock PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
+add_test(NAME sample_clock COMMAND test_sample_clock)
+
+add_executable(test_max2837 ../test_max2837.cpp ../../boards/h4m/max2837.cpp)
+target_include_directories(test_max2837 PRIVATE ../..)
+target_compile_options(test_max2837 PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
+add_test(NAME max2837 COMMAND test_max2837)
+
+add_executable(test_rffc5072 ../test_rffc5072.cpp ../../boards/h4m/rffc5072.cpp)
+target_include_directories(test_rffc5072 PRIVATE ../..)
+target_compile_options(test_rffc5072 PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
+add_test(NAME rffc5072 COMMAND test_rffc5072)

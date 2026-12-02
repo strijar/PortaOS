@@ -31,23 +31,30 @@ struct Gui {
     lacon::Group  *group;
     const Styles  *styles;
     void          *cookie;
-    bool           (*pump)(void *);
-    void           (*close)(void *);
+    bool (*pump)(void *);
+    void (*close)(void *);
 };
 
 struct Context {
     uint32_t   abi, size, stack_begin, stack_end;
     const Gui *gui;
-    bool       (*m4_ping)(uint32_t);
-    bool       (*dsp_status)(portaos::DspStatus *);
+    bool (*m4_ping)(uint32_t);
+    bool (*dsp_status)(portaos::DspStatus *);
     // Call after the first successful GUI pump; repeat only after M4 parks.
-    bool    (*dsp_start)(void *);
-    void   *dsp_cookie;
+    // mode 0=self-test; mode 1 enables prepared RF/ADC before M4 Start.
+    bool (*dsp_start)(void *, uint32_t mode);
+    void *dsp_cookie;
     int32_t (*audio_prepare)();
-    bool    (*audio_volume)(uint32_t level);
+    bool (*audio_volume)(uint32_t level);
+    // Pre-r6 100..1000 MHz RX tuning; leaves MAX standby and ADC shutdown.
+    // Requires compatible CPLD; does not prove PLL lock or live IQ.
+    // Cleanup follows M4 park; call only before DSP Start.
+    int32_t (*rf_prepare)(uint32_t frequency, uint32_t lna_db, uint32_t vga_db) = nullptr;
+    // Stop/park M4, then power down RF. Codec stays available for next mode.
+    bool (*dsp_stop)() = nullptr;
 };
 
-static_assert(sizeof(Context) == 16 + 7 * sizeof(void *));
+static_assert(sizeof(Context) == 16 + 9 * sizeof(void *));
 
 // Declare after objects borrowed by widgets: cleanup then precedes their death.
 

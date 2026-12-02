@@ -174,16 +174,26 @@ Host reference собирает исходные Mayhem PHY-файлы с calloc
 и Belousov Oleg 2026/GPL-2.0-or-later сохранены; общая лицензия не выбиралась.
 
 API фиксирован на 128 входных IQ8: Fs/4 down, /8, /8, /2, один IQ16 на выходе.
-Вместо векторов/unique_ptr и промежуточного IQ буфера — три delay line внутри
-объекта, 352 B. Reset очищает весь объект; после разрыва/retune вызывающий код
-обязан сбросить и frontend, и PHY. Обработка частичного блока не поддерживается.
+Перенесены рабочие циклы Mayhem: mac_fs4_shift/mac_shift и варианты
+shift_and_store/new_samples, scale_round_and_pack, mirrored ring и развёртка
+по восемь MAC из FIRAndDecimateComplex. Packed операции соответствуют
+`common/simd.hpp`; локальные inline ASM заменяют зависимости CMSIS/vec types,
+а scalar ветка служит host-проверке. Первые две ступени используют SMLAD/SMLSD,
+SMMULR/SSAT; channel — SMLSLD/SMLALDX с int64 accumulator. Константные taps
+упакованы при компиляции, Fs/4 реализован перестановкой I/Q и знаком taps,
+как в Mayhem. Нет отдельных memmove истории.
 
-Порядок taps, rounding и saturation сохранены: первые две ступени round >>7
-и >>15 (эквивалент SMMULR с исходными scale), последняя truncation >>16.
-Fs/4 сделан поворотом signed int16, поэтому отрицание IQ8 -128 не переполняется.
-MAC использует int64 и пары SMLALD на M4; host — scalar. Для первых двух ступеней
-sum(abs(taps)) = 32798/39426, поэтому их исходный int32 accumulator не
-переполняется на допустимых входах. Последняя ступень, как в Mayhem, требует int64.
+Вместо unique_ptr/heap используются first_[16] и second_[24] packed words,
+channel_[64] (зеркальное кольцо) и head: объект 420 B. Временный выход первой
+ступени — восемь uint32_t на стеке. API 128→1 сохранён; нет промежуточного
+буфера на полный DMA block. Порядок taps, rounding/saturation и сброс всего
+frontend после разрыва/retune прежние. Channel taps симметричны: reversed taps
+Mayhem совпадают с текущим массивом. Неполные входные блоки не поддерживаются.
+
+Первые две ступени round >>7 и >>15 (SMMULR с исходными scale), последняя
+truncation >>16. sum(abs(taps)) = 32798/39426: исходные int32 accumulators
+не переполняются на допустимых входах. Последняя ступень требует int64.
+Copyright/license notices сохранены; общий framework/RTOS не переносился.
 
 `tools/dmr_frontend/check.cpp` компилирует **исходный внешний** dsp_decimate.cpp
 с исходными CMSIS/LPC43xx SIMD definitions через test-only `hal.h`.
@@ -297,3 +307,217 @@ Peripheral registers моделируются, SysTick/WFI исполняютс�
 DMR добавляет тихий stream-probe: три блока тишины, service flush после начала
 polling, проверка всех slots/gaps на ноль, затем прежняя речь. Поведение
 подтверждено программно; владелец подтвердил новую сборку: «работает без изменений».
+
+## Владение GPDMA перед RX
+
+`platform/lpc4320/dma_m4.{hpp,cpp}` отделяет clock/reset общего контроллера
+от audio channel 2. Reference того же commit: `firmware/common/gpdma.hpp`
+(clock branch, reset 19, CONFIG и channel ACTIVE), `portapack_dma.hpp`
+(SGPIO channel 0, I2S TX channel 2, DMAMUX peripheral 10),
+`firmware/baseband/baseband_dma.cpp` (совместная работа RX и аудио).
+В новом адаптере сохранён notice Jared Boone/GPL-2.0-or-later.
+Mayhem HAL/IRQ dispatcher не импортирован.
+
+Oracle моделирует enabled канал 0 и sticky TC/error, проверяет сохранность
+его регистров, clock/config/reset и чужих DMAMUX bits на каждом MMIO-доступе.
+Это проверка изоляции управления каналами, не эмуляция SGPIO или реальной
+одновременной пропускной способности RX/audio. Полная физическая модель
+LPC4320 в QEMU отсутствует.
+
+## Компактное аудио и сравнение памяти с Mayhem
+
+Размеры проверены по тому же локальному commit: `dmr/voice_pcm.hpp` задаёт
+640 mono PCM samples (1280 B), `dmr/voice_output.cpp` — два DMA-буфера по
+32 stereo words (256 B) и две LLI. `common/portapack_shared_memory.hpp` хранит
+PCM и IQ scratch 1024 B в shared union; `common/memory_map.hpp` размещает
+этот shared region в верхних 8 KiB SRAM0 на LPC4320. Эти 2304 B нельзя
+приписывать к использованию 32 KiB SRAM1 Mayhem.
+
+`dmr/rx_thread.cpp`: RX ring 4 × 2048 IQ8 = 16384 B, snapshot 4096 B по
+0x10089000. В PortaOS этот адрес принадлежит PSP, поэтому адрес не переносится.
+Готового DMR ELF/MAP Mayhem в соседнем build нет: размеры буферов и лимиты
+linker здесь взяты из исходников, полный фактический footprint Mayhem не заявлен.
+
+В текущем PortaOS DMA slots — 3 × (240 + 4) words = 2928 B, PCM кадр Speech
+160 samples хранится на PSP между вызовами fill. Это собственный кооперативный
+producer, не импорт IRQ/кольца Mayhem. Тон генерируется тем же streaming API.
+Полезные speech samples/interpolation не изменены; после 85440 stereo words
+идёт прежний ramp из 3 words и padding до 85680 words (10 ms slots), FNV
+`d6e299dd`. Старый FNV `2e009add` выше относится к padding 60 ms версии.
+Decoder speech hash `808b18a7` прежний. Эталонный WAV пересоздаётся скриптом
+из PCM исходного Mayhem; SIMD/PHY/LC/decoder алгоритмы не изменены.
+
+Oracle проверяет output bounds каждого fill, сохранение половины кадра,
+окончание speech точно на границе слота, ramp в следующем слоте, отмену
+половины кадра и тона, повторный вход с чистым producer state и PSP guard.
+Все 18 DMA stream-сценариев используют новый 1 ms polling, включая отсутствие
+AudioService callback. Это программная проверка, не замер реального времени.
+
+## Очередь AMBE перед foreground decode
+
+Reference: локальные `firmware/baseband/dmr/voice_output.hpp` и
+`voice_output.cpp` Mayhem той же ревизии: девять AMBE frames, раздельные
+producer/decoder и epoch. PortaOS реализует собственную очередь с короткими
+PRIMASK-секциями без ChibiOS/mutex. При overflow инвалидируется очередь и
+текущий decode, вместо простого отбрасывания нового кадра. PCM принадлежит
+consumer; decoder reset отложен до foreground. Алгоритмы FEC/вокодера прежние.
+Oracle проверяет PRIMASK и поколение до/после вызова decoder через linker wrap;
+12 случаев выполняют RX-инъекцию настоящим PendSV из app PSP. Это не IRQ
+LPC4320 и не доказательство временных гарантий live RX.
+
+
+## Resident IRQ перед подключением RX
+
+M0APP TXEV — IRQ1 по локальному Mayhem
+`firmware/chibios-portapack/os/hal/platforms/LPC43xx_M4/lpc43xx_m4.h`.
+Очистка latch нулём в CREG.M0APPTXEVENT (offset 0x400) сверена с
+`firmware/common/lpc43xx_cpp.hpp`. Resident обработчики и dispatch — собственный
+код PortaOS; ChibiOS scheduler/dispatcher не перенесён. SysTick только будит
+существующий audio polling. QEMU использует настоящие IRQ1/SysTick, а LPC
+CREG/DMA/I2S остаются программной моделью.
+
+
+## RX DMA channel 0
+
+Локальный Mayhem той же ревизии: `firmware/baseband/baseband_dma.cpp`
+(четыре LLI, burst 1, word transfers, SGPIO master 0 / memory master 1),
+`dmr/rx_thread.cpp` (active index из next LLI, snapshot до/после),
+`rx_dma_backlog.hpp` (coalescing и максимум три читаемых блока),
+`firmware/common/{gpdma.hpp,portapack_dma.hpp}` (channel 0, request 0 SGPIO14).
+В `platform/lpc4320/rx_dma_m4.cpp` сохранены Jared Boone/Belousov Oleg notices.
+ChibiOS, heap/thread и фиксированный адрес snapshot не переносились.
+Дополнительно PortaOS отвергает неоднозначную задержку >= трёх block periods
+по TIMER0; повторный TC с тем же индексом тоже fault вместо угадывания оборота.
+MMIO сверено с `firmware/chibios-portapack/os/hal/platforms/LPC43xx/lpc43xx.inc`:
+SGPIO base 0x40101000, REG_SS offset 0x100; IRQ2 — LPC43xx_M4/lpc43xx_m4.h.
+Oracle реально исполняет IRQ2, но перемещение DMA и W1C являются моделью;
+перезапись источника моделируется на границе post-copy проверки.
+
+
+## SGPIO pre-r6
+
+`platform/lpc4320/sgpio_m4.cpp` адаптирован из Mayhem той же ревизии:
+`common/baseband_sgpio.cpp` (non-PRALINE slices A/H, RX OEN, DISABLE),
+`common/gpio.hpp` и `chibios-portapack/boards/PORTAPACK_APPLICATION/board.cpp`
+(pinmux 0..11), `application/portapack.cpp` (BASE_PERIPH от IDIVC),
+`chibios-portapack/os/hal/platforms/LPC43xx/{lpc43xx.inc,lpc43xx.c}`
+(CCU 0x718, reset 57, SGPIO offsets). Notice Jared Boone/GPL сохранён.
+Собственные timeout/ownership проверки PortaOS и порядок arm/start/stop не
+добавляют TX, ChibiOS, CPLD programming или проверку совместимости bitstream.
+
+
+## Si5351C sample clocks
+
+`boards/h4m/sample_clock.cpp`: локальные Mayhem `application/clock_manager.cpp`
+(non-PRALINE, non-r9 set_sampling_frequency / clock_control_common),
+`application/hw/si5351.hpp` (P1/P2/P3 encoding, MS_Group, R divider) и
+`common/hackrf_hal.hpp` (CLK0 codec, CLK1 CPLD, CLK2 SGPIO). Сохранён notice
+Jared Boone/GPL. Делитель 162+73/96 точный; новые настройки PLL не заимствуются,
+используется уже установленная PortaOS PLLA 800 MHz. I2C transport повторяет
+bounded START/STOP существующего PortaOS audio adapter.
+
+CPLD: `hackrf/firmware/hackrf_usb/hackrf_usb.c` вызывает при старте
+`cpld_jtag_sram_load`, а `hackrf/firmware/common/cpld_jtag.c` выполняет SRAM
+write+verify. Это описание локального reference, не проверка версии firmware
+владельца. PortaOS этих функций не вызывает. Mayhem `common/cpld_xilinx.cpp`
+показывает отдельный SRAM-read/verify lifecycle; LCD сам по себе CPLD RF не проверяет.
+
+### Pre-r6 RF power/SSP1 и IF clocks
+
+`boards/h4m/rf_bus.{cpp,hpp}`: последовательность MCPWM VAA и pinout по
+Mayhem `firmware/common/gpio.{cpp,hpp}`, RF path initial Receive/Mid/bypass
+по `firmware/application/rf_path.cpp`, SSP1/MAX2837/MAX5864 по
+`firmware/application/radio.cpp`, `firmware/application/hw/max2837.cpp`,
+`max5864.cpp` и LPC43xx `spi_lld.c`. Reference revision прежняя
+`fd78b3b159f108d866931038dfdb2c6832ea447f`, GPL-2.0-or-later,
+Copyright Jared Boone (2014), Pezsma (2026); notices сохранены в исходнике.
+При 200 MHz период PWM 512 ticks вместо 256 при ~96 MHz; начальный duty
+4/512 вместо 2/256, паузы 200 us. Электрический soft-start пока не измерен.
+IF CLK4/5 routing/phase/drive взяты из clock_manager.cpp/hackrf_hal.hpp;
+MS4/MS5 /20 по Si5351 encoding. Подсистемы Mayhem целиком не импортированы.
+
+### MAX2837 RX
+
+`boards/h4m/max2837.{cpp,hpp}` — сокращённая RX-служба по локальному Mayhem
+`firmware/application/hw/max2837.{cpp,hpp}` и `max283x.hpp`, revision
+`fd78b3b159f108d866931038dfdb2c6832ea447f`, Copyright (C) 2014 Jared Boone,
+ShareBrained Technology, Inc., GPL-2.0-or-later. Полное исходное уведомление
+сохранено в .cpp; текст лицензии — `licenses/GPL-2.0.txt`.
+32 константы получены из initial_register_values с изменениями MAX2837::init(),
+поля упакованы явно вместо C++ bitfields. Сохранены LNA lookup, VGA encoding,
+LPF latch и PLL /30 MHz с commit младшей дробной части последним. Нет TX API,
+температурного датчика, калибровок, class hierarchy или mutable register map.
+Диапазон LO сознательно ограничен 2,3–2,7 GHz (Mayhem допускает расширенные
+2,17–2,74 GHz); для текущей DMR low-band схемы этого достаточно.
+
+### RFFC5072 / pre-r6 low-band RX tuning
+
+`boards/h4m/rffc5072.{cpp,hpp}` и mixer GPIO в `rf_bus.cpp` адаптированы из
+Mayhem `firmware/application/hw/rffc507x.{cpp,hpp}`, `rffc507x_spi.cpp`,
+`firmware/common/gpio.hpp`, revision `fd78b3b159f108d866931038dfdb2c6832ea447f`.
+Copyright (C) 2014 Jared Boone, ShareBrained Technology, Inc.; GPL-2.0-or-later,
+полное уведомление сохранено в rffc5072.cpp. 31 константа явно упакована из
+`default_hackrf_one`, без изменяемой копии карты. Reset 1/5 us и формат serial
+сохранены; добавлены паузы 1 us, readback и отказ вместо фиктивного успеха.
+
+Расчёт low-band LO и routing — `application/tuning.cpp`, `rf_path.cpp`,
+`radio.cpp`; RF−Fs/4 — `receiver_model.cpp`; Q_INVERT — `common/baseband_cpld.cpp`.
+Используется именно pre-r6, не PRALINE/r9. Ограничение RF 100–1000 MHz выбрано
+для первой DMR RX-службы; нет широкополосного SDK, TX и управления ANT_BIAS.
+
+### HOST_SYNC_EN
+
+`platform/lpc4320/sgpio_m4.cpp`: P4_8/GPIO5[12] input/pull-down по pre-r6
+`firmware/chibios-portapack/boards/PORTAPACK_APPLICATION/board.cpp` (GPIO5 boot
+и pin_setup_og), `firmware/common/gpio.hpp`. Поведение gating проверено по
+`hackrf/firmware/cpld/sgpio_if/top.vhd`: HOST_CAPTURE требует enable и
+(sync_latched или !HOST_SYNC_EN). Revision и GPL attribution прежние.
+
+### RX PendSV consumer
+
+`platform/lpc4320/rx_worker_m4.{cpp,hpp}` — собственная минимальная обвязка
+Cortex-M4 PendSV для приоритетного RX-потребителя. Разделение DMA accounting,
+RX producer и foreground vocoder соответствует локальному Mayhem
+`firmware/baseband/dmr/rx_thread.cpp` (RX thread NORMALPRIO+20), но ChibiOS,
+thread stack/scheduler и semaphore не переносились. Заимствований кода
+планировщика нет; прежние notices RX DMA/SGPIO сохранены.
+
+### Live IQ → PCM
+
+`apps/dmr_voice/live_rx.{cpp,hpp}` — собственная связка существующих Pipeline,
+resident RX и audio stream. Размеры ring/snapshot и разделение RX producer / speech
+consumer сверены с Mayhem `firmware/baseband/dmr/{rx_thread.cpp,voice_output.cpp}`.
+Новый код не импортирует ChibiOS, heap или вторую копию Pipeline.
+Эталон stereo в oracle получен из первых трёх кадров исходного Mayhem
+`tools/dmr_oracle/reference.pcm` (gain x2, interpolation 8→24 kHz).
+
+### Включение live RX из GUI
+
+`rf_bus::enable_rx()` соединяет ранее перенесённые RX-only controls:
+MAX2837 ENABLE/RXENABLE при TXENABLE=0, затем MAX5864 command 0x02.
+Порядок сверён с `firmware/application/radio.cpp::set_direction`, значения —
+с `firmware/application/hw/{max2837.cpp,max5864.hpp,max5864.cpp}` того же Mayhem.
+Notices/GPL attribution в rf_bus.cpp сохранены. GUI и mode/stop glue —
+собственный код; используются существующие Lacon Spinbox/Slider/Button,
+изменений Lacon или заимствования Mayhem GUI нет.
+
+MAX2837 readback: исключение регистра 1 из init/tuning проверки взято из
+`hackrf/firmware/common/max2837.c::max2837_regs_skip_verify` локального Mayhem.
+Остальные исключённые там регистры (25,27,30,31) и ранее не входили в проверяемый
+набор PortaOS. Записи регистра 1 сохранены; полное совпадение readback не требуется.
+
+## Resident SGPIO через подмодуль HackRF
+
+По указанию владельца M4 resident использует непосредственно
+[sgpio.c](../../hackrf/firmware/common/sgpio.c) и
+[gpio_lpc.c](../../hackrf/firmware/common/gpio_lpc.c) из HackRF
+`b80cddb56bbfd01c9a951dc5000826b53f463767`, без изменения исходников.
+Copyright Great Scott Gadgets, Jared Boone, Benjamin Vernoux, Schuyler St. Leger;
+GPL-2.0-or-later, исходные notices сохранены в подмодуле.
+Заголовки libopencm3 — вложенный submodule `cfc2f3451486f6f05cc5e05ff6b5308269980fe3`,
+с собственными notices и [COPYING.LGPL3](../../hackrf/firmware/libopencm3/COPYING.LGPL3).
+Общая лицензия нового кода PortaOS этим не устанавливается.
+Используются RX single-slice и GPIO Q inversion; pinmux и clocks остаются
+адаптерами PortaOS по Mayhem pre-r6. Внешняя функция detected_platform задаёт
+фиксированный профиль платы, не выполняет autodetect. USB, TX service,
+CPLD programming и upstream startup не подключены.

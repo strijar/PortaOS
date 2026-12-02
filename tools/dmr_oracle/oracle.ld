@@ -9,6 +9,10 @@ SECTIONS {
     .ARM.exidx : { *(.ARM.exidx*) } > ROM
     .data : ALIGN(4) { __data_start = .; *(.data*) . = ALIGN(4); __data_end = .; } > RAM AT > ROM
     __data_load = LOADADDR(.data);
+    .rx_copy : ALIGN(4) {
+        __rx_copy_start = .; *(.rx_copy) . = ALIGN(4); __rx_copy_end = .;
+    } > RAM AT > ROM
+    __rx_copy_load = LOADADDR(.rx_copy);
     .bss (NOLOAD) : ALIGN(4) { __bss_start = .; *(.bss*) *(COMMON) . = ALIGN(4); __bss_end = .; } > RAM
     /DISCARD/ : { *(.comment) *(.note*) }
 }

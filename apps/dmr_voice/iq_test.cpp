@@ -17,8 +17,12 @@ uint32_t hash_word(uint32_t hash, uint32_t word, unsigned bytes) {
 
 }
 
+Pipeline &fresh_pipeline() {
+    return *new (pipeline_storage) Pipeline;
+}
+
 int iq_self_test(bool (*stop)()) {
-    auto &pipeline = *new (pipeline_storage) Pipeline;
+    auto &pipeline = fresh_pipeline();
 
     if (!pipeline.init())
         return -1;
@@ -48,7 +52,7 @@ int iq_self_test(bool (*stop)()) {
         hash = hash_word(hash, uint16_t(iq.i) | (uint32_t(uint16_t(iq.q)) << 16), 4);
     }
 
-    if (hash != 0x3b3f8bf0 || pipeline.ready) {
+    if (hash != 0x3b3f8bf0 || pipeline.queued()) {
         pipeline.reset();
         return -2;
     }
@@ -66,12 +70,24 @@ int iq_self_test(bool (*stop)()) {
 
         pipeline.sample(iq);
 
-        if (pipeline.ready) {
-            for (int16_t sample : pipeline.pcm)
+        while (pipeline.queued()) {
+            int16_t  pcm[160];
+            uint32_t generation;
+
+            if (stop()) {
+                pipeline.reset();
+                return 1;
+            }
+
+            if (!pipeline.decode(pcm, generation) || generation != pipeline.generation()) {
+                pipeline.reset();
+                return -3;
+            }
+
+            for (int16_t sample : pcm)
                 hash = hash_word(hash, uint16_t(sample), 2);
 
-            frames += 3;
-            pipeline.consume();
+            ++frames;
         }
     }
 

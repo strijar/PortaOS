@@ -47,11 +47,12 @@ class Frontend {
     IQ16                    process(const IQ8 *block);
 
   private:
-    IQ16 first_[24] {};
-    IQ16 second_[32] {};
-    IQ16 channel_[32] {};
+    uint32_t first_[16] {};
+    uint32_t second_[24] {};
+    uint32_t channel_[64] {};
+    unsigned head_ = 0;
 };
 
-static_assert(sizeof(Frontend) == 352);
+static_assert(sizeof(Frontend) == 420);
 
 }

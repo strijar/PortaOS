@@ -8,6 +8,7 @@
 #include "platform/lpc4320/platform.hpp"
 #include "platform/lpc4320/boot_trace.hpp"
 #include "boards/h4m/audio.hpp"
+#include "boards/h4m/rf_bus.hpp"
 #include "storage/fat.hpp"
 #include "storage/app_load.hpp"
 #include "app_abi.hpp"
@@ -109,18 +110,42 @@ const char *load_app(const portaos::Fat::Entry &file, char (&message)[32], lacon
                 bool                       started = false;
             } launch { image };
 
-            const auto start = [](void *cookie) -> bool {
+            const auto start = [](void *cookie, uint32_t mode) -> bool {
                 auto &state = *static_cast<Launch *>(cookie);
 
-                if (!portaos::dsp_parked() || !state.image.dsp_entry)
+                if (mode > 1 || !portaos::dsp_parked() || !state.image.dsp_entry)
                     return false;
 
-                state.started = portaos::dsp_start(state.image.dsp_entry, state.image.dsp_stack_begin, state.image.dsp_stack_end);
+                if (mode == 1 && !portaos::rf_bus::enable_rx()) {
+                    if (!portaos::rf_bus::stop())
+                        portaos::stop(0xe034);
+
+                    return false;
+                }
+
+                if (!mode && !portaos::rf_bus::stop())
+                    portaos::stop(0xe034);
+
+                state.started = portaos::dsp_start(state.image.dsp_entry, state.image.dsp_stack_begin, state.image.dsp_stack_end, mode);
+
+                if (!state.started && !portaos::rf_bus::stop())
+                    portaos::stop(0xe034);
+
                 return state.started;
             };
 
+            const auto stop = []() -> bool {
+                if (!portaos::dsp_stop())
+                    portaos::stop(0xe033);
+
+                if (!portaos::rf_bus::stop())
+                    portaos::stop(0xe034);
+
+                return true;
+            };
+
             portaos::AppGui             gui(root, display, app_pump);
-            const portaos::app::Context context { portaos::app::Abi, sizeof(portaos::app::Context), image.stack_begin, image.stack_end, &gui.api(), portaos::m4_ping, portaos::dsp_status, start, &launch, portaos::audio::prepare, portaos::audio::volume };
+            const portaos::app::Context context { portaos::app::Abi, sizeof(portaos::app::Context), image.stack_begin, image.stack_end, &gui.api(), portaos::m4_ping, portaos::dsp_status, start, &launch, portaos::audio::prepare, portaos::audio::volume, portaos::rf_bus::prepare_rx, stop };
             uint32_t                    control, ipsr, psp, msp, mask;
 
             if (!gui.valid())
@@ -152,6 +177,9 @@ const char *load_app(const portaos::Fat::Entry &file, char (&message)[32], lacon
                 portaos::stop(0xe033); // Do not free GUI/reload app until M4 parks.
 
             portaos::audio::shutdown();
+
+            if (!portaos::rf_bus::stop())
+                portaos::stop(0xe034); // Cannot acknowledge stopped RF bus/power.
 
             portaos::DspStatus dsp {};
 

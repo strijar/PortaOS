@@ -7,6 +7,11 @@
 #include "platform.hpp"
 #include "core_link.hpp"
 #include "audio_m4.hpp"
+#include "dma_m4.hpp"
+#include "dispatch_m4.hpp"
+#include "rx_dma_m4.hpp"
+#include "rx_worker_m4.hpp"
+#include "sgpio_m4.hpp"
 #include "boot_trace.hpp"
 #include "i2c_start.hpp"
 #include "system/dsp_abi.hpp"
@@ -17,7 +22,6 @@ bool              portaos_clock_200() noexcept;
 }
 
 extern "C" const uint8_t __kernel_build_id[];
-extern "C" int32_t       portaos_app_call(uint32_t, uint32_t, const portaos::DspContext *) noexcept;
 
 namespace portaos {
 
@@ -207,11 +211,76 @@ void payload_publish(uint32_t frames, uint32_t checksum) {
     link.frames = frames;
 }
 
+void payload_publish_signalling(const portaos::RxSignalling *value) {
+    auto &out = portaos::core_link().signalling;
+
+    out.bursts = value->bursts;
+    out.voice_sync = value->voice_sync;
+    out.data_sync = value->data_sync;
+    out.accepted = value->accepted;
+    out.source = value->source;
+    out.destination = value->destination;
+    out.color_code = value->color_code;
+    out.flags = value->flags;
+}
+
 [[noreturn]] void halt(uint32_t status) {
     portaos_status = status;
 
+    auto &link = portaos::core_link();
+
+    if (link.magic == portaos::CoreReady && link.running == 1) {
+        link.audio[0] = status;
+        link.audio[1] = reg(0x4000210c); // RX control, including remaining words.
+        link.audio[2] = reg(0x40002110); // RX channel configuration.
+        link.audio[3] = reg(0x40002104); // RX destination at failure.
+        asm volatile("dmb" ::: "memory");
+        link.dsp_result = portaos::DspFatal;
+        asm volatile("dsb" ::: "memory");
+    }
+
     portaos_boot_error((status & 0xff) + 1);
 }
+}
+
+// Called on a known emergency stack. Never resume or acknowledge park.
+extern "C" [[noreturn]] void portaos_m4_fault(uint32_t frame, uint32_t exception_return, uint32_t exception) noexcept {
+    using namespace portaos;
+
+    // Before the RAM probe, MSP is in SRAM1 and the mailbox is not validated.
+    // Payload PSP or resident ETB MSP establishes that runtime has been reached.
+    const bool resident_frame = frame >= 0x2000e100 && frame <= 0x20010000;
+    const bool payload_frame = (exception_return & 4) && frame >= 0x10088000 && frame <= 0x1008a000;
+
+    if (resident_frame || payload_frame) {
+        auto &link = core_link();
+
+        if (link.magic == CoreReady && link.running == 1) {
+            const uint32_t cfsr = reg(0xe000ed28);
+            const uint32_t core_frame = frame + ((exception_return & 16) ? 0 : 18 * 4);
+            const uint32_t end = resident_frame ? 0x20010000 : 0x1008a000;
+            uint32_t       pc = 0, lr = 0, interrupted = 0;
+
+            // Stacking/unstacking/lazy-FP faults make the frame untrustworthy.
+            if (!(cfsr & 0x3838) && !(core_frame & 3) && core_frame <= end - 32) {
+                const auto *saved = reinterpret_cast<const volatile uint32_t *>(core_frame);
+
+                lr = saved[5];
+                pc = saved[6];
+                interrupted = saved[7] & 0x1ff;
+            }
+
+            link.audio[0] = cfsr;
+            link.audio[1] = pc;
+            link.audio[2] = lr;
+            link.audio[3] = (interrupted << 16) | exception;
+            asm volatile("dmb" ::: "memory");
+            link.dsp_result = DspFatal;
+            asm volatile("dsb" ::: "memory");
+        }
+    }
+
+    portaos_boot_error(8);
 }
 
 extern "C" [[noreturn]] void runtime_start() {
@@ -240,6 +309,9 @@ extern "C" [[noreturn]] void runtime_start() {
     reg(0x40084028) = 0;
     reg(0x40084004) = 1;
 
+    if (!dma::initialize())
+        halt(0xe204);
+
     auto &link = core_link();
 
     for (unsigned i = 0; i < 20; ++i)
@@ -249,16 +321,20 @@ extern "C" [[noreturn]] void runtime_start() {
     link.mhz = 200;
     link.request = link.response = 0;
     link.token = link.result = 0;
+    link.running = 0;
+    link.dsp_result = 0;
     asm volatile("dmb" ::: "memory");
     link.magic = CoreReady;
 
     // M0 TXEV is M4 external IRQ1. Enabled but masked with PRIMASK:
-    // WFI wakes on its pending state without dispatching a handler.
+    // Idle WFI wakes on pending state; dsp_call enables IRQs for the payload.
     reg(0xe000e180) = 0xffffffff;
     reg(0xe000e184) = 0xffffffff;
     reg(0xe000e280) = 0xffffffff;
     reg(0xe000e284) = 0xffffffff;
     reg(0x40043400) = 0;
+    reg(0xe000e400) = (reg(0xe000e400) & ~(0xffu << 8)) | (0xc0u << 8);
+    reg(0xe000ed20) = (reg(0xe000ed20) & 0x00ffffff) | (0xe0u << 24);
     reg(0xe000e100) = 2;
     reg(0x40051490) |= 1;
     reg(0x40043404) = 0x14004000;
@@ -284,9 +360,10 @@ extern "C" [[noreturn]] void runtime_start() {
                 const uint32_t entry = link.entry;
                 const uint32_t bottom = link.stack_begin, top = link.stack_end;
                 const uint32_t generation = link.generation;
+                const uint32_t mode = link.mode;
 
                 // Independently bound dispatch even if mailbox metadata is bad.
-                if (!(entry & 1) || entry < 0x10000001 || entry >= 0x10018000 ||
+                if (mode > 1 || !(entry & 1) || entry < 0x10000001 || entry >= 0x10018000 ||
                     (bottom & 7) || (top & 7) || bottom < 0x10080000 ||
                     top > 0x1008a000 || top <= bottom || top - bottom < 2048 || !generation) {
                     link.result = 0;
@@ -295,7 +372,7 @@ extern "C" [[noreturn]] void runtime_start() {
                     continue;
                 }
 
-                const DspContext context { 2, sizeof(DspContext), generation, payload_stop_requested, payload_publish, audio_play, audio_stream };
+                const DspContext context { 2, sizeof(DspContext), generation, payload_stop_requested, payload_publish, audio_play, mode == 1 ? audio_stream_rx : audio_stream, rx_start, rx_dma_copy, rx_stop, rx_set_worker, mode, payload_publish_signalling };
 
                 // Consume Start's latched IRQ before ACK permits M0 to send Stop.
                 // Payload WFI must sleep until a new TXEV, not spin on Start.
@@ -303,10 +380,19 @@ extern "C" [[noreturn]] void runtime_start() {
                 reg(0xe000e280) = 2;
                 asm volatile("dsb" ::: "memory");
 
+                const portaos::RxSignalling empty_signalling {};
+
+                payload_publish_signalling(&empty_signalling);
                 link.frames = link.checksum = 0;
                 link.dsp_result = 0;
 
                 for (auto &value : link.audio)
+                    value = 0;
+
+                for (auto &value : link.rx_metrics)
+                    value = 0;
+
+                for (auto &value : link.audio_metrics)
                     value = 0;
 
                 link.running = 1;
@@ -315,10 +401,10 @@ extern "C" [[noreturn]] void runtime_start() {
                 link.response = request;
                 asm volatile("dsb" ::: "memory");
 
-                const int32_t result = portaos_app_call(entry, top, &context);
+                const int32_t result = dsp_call(entry, top, &context);
 
-                // Resident audio DMA must be quiescent before app RAM can be reused.
-                if (!audio_idle() || (reg(0xe000e010) & 1) || reg(0xe000e100) != 2 || reg(0xe000e104) != 0 ||
+                // Every DMA channel must be quiescent before app RAM can be reused.
+                if (!rx_worker_idle() || !audio_idle() || !rx_dma_idle() || !sgpio_idle() || !dma::idle() || (reg(0xe000e010) & 1) || reg(0xe000e100) != 2 || reg(0xe000e104) != 0 ||
                     reg(0xe000ed08) != 0x14000000)
                     halt(0xe031);
 

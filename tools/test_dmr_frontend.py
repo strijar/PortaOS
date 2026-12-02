@@ -2,6 +2,7 @@
 """Bit-exact fixed DMR frontend vs original Mayhem under Cortex-M4 QEMU."""
 from pathlib import Path
 import subprocess
+import sys
 import hashlib
 import json
 import numpy as np
@@ -48,7 +49,8 @@ for directory in ['baseband', 'common', 'chibios/os/ports/common/ARMCMx/CMSIS/in
 objects = []
 for src in [*local, ref / 'baseband/dsp_decimate.cpp', root / 'tools/dmr_oracle/startup.S']:
     obj = out / (src.name + '.o')
-    subprocess.run([str(tc / 'arm-none-eabi-g++'), *flags, '-c', str(src), '-o', str(obj)], check=True)
+    optimization = ['-O3'] if src == root/'apps/dmr_voice/frontend.cpp' else []
+    subprocess.run([str(tc / 'arm-none-eabi-g++'), *flags, *optimization, '-c', str(src), '-o', str(obj)], check=True)
     objects.append(str(obj))
 elf = out / 'frontend.elf'
 subprocess.run([str(tc / 'arm-none-eabi-g++'), *flags, '-nostdlib',
@@ -61,7 +63,7 @@ assert host == result.stdout + result.stderr, result
 print('Frontend: host scalar == M4 SIMD == original Mayhem; zero/random/rails/Fs4/impulse, restart OK')
 subprocess.run([str(tc / 'arm-none-eabi-size'), str(elf)], check=True)
 
-subprocess.run(['python3.11', str(root / 'tools/test_dmr_phy.py')], check=True)
+subprocess.run([sys.executable, str(root / 'tools/test_dmr_phy.py')], check=True)
 for name in names:
     iq = out / (name + '.cf32')
     results = [subprocess.check_output([str(root / 'build/dmr_phy' / exe), str(iq)], text=True)
