@@ -23,13 +23,6 @@ extern "C" const uint8_t __kernel_build_id[];
 
 namespace {
 
-#if PORTAOS_MEMORY_DIAGNOSTICS
-
-uint32_t app_stack_used = 0, app_stack_capacity = 0;
-bool     memory_result = false;
-
-#endif
-
 void check(bool value) {
     if (!value)
         portaos::stop(0xe004);
@@ -63,8 +56,6 @@ Browser open_browser(lacon::Object &root, lacon::Group &group, bool rescan_focus
     return browser;
 }
 
-#if PORTAOS_XIP_AHB_DATA
-
 bool app_pump(void *cookie) {
     auto                    &gui = *static_cast<portaos::AppGui *>(cookie);
     portaos::controls::Event input;
@@ -81,10 +72,8 @@ bool app_pump(void *cookie) {
     return gui.refresh();
 }
 
-#endif
-
+// nullptr means a clean exit after all teardown checks; otherwise an error message.
 const char *load_app(const portaos::Fat::Entry &file, char (&message)[32], lacon::Object &root, lacon::Display &display) {
-#if PORTAOS_XIP_AHB_DATA
     portaos::Fat        volume(read_sector, nullptr, portaos::sd::status().sectors);
     portaos::app::Image image;
 
@@ -101,7 +90,7 @@ const char *load_app(const portaos::Fat::Entry &file, char (&message)[32], lacon
 
     const auto result = portaos::app::load(volume, file, reinterpret_cast<uintptr_t>(__app_code_start), map, nullptr, image, __kernel_build_id, PORTAOS_APP_VERIFY);
 
-    // Temporary fast mode skips payload CRC/readback; metadata bounds still apply.
+    // Metadata bounds/build ID are always checked; full CRC/readback is configurable.
 
     switch (result) {
         case portaos::app::Error::None: {
@@ -166,10 +155,6 @@ const char *load_app(const portaos::Fat::Entry &file, char (&message)[32], lacon
             if ((control & 3) || ipsr)
                 return "APP invalid context";
 
-#if PORTAOS_MEMORY_DIAGNOSTICS
-            portaos::stack_paint(reinterpret_cast<uint32_t *>(image.stack_begin), reinterpret_cast<uint32_t *>(image.stack_end));
-#endif
-
             portaos::controls::discard();
 
             asm volatile("dsb\n isb" ::: "memory");
@@ -198,11 +183,8 @@ const char *load_app(const portaos::Fat::Entry &file, char (&message)[32], lacon
             if (returned_control != control || returned_psp != psp || returned_msp != msp || returned_mask != mask)
                 return "APP context mismatch";
 
-#if PORTAOS_MEMORY_DIAGNOSTICS
-            app_stack_used = portaos::stack_used(reinterpret_cast<const uint32_t *>(image.stack_begin), reinterpret_cast<const uint32_t *>(image.stack_end));
-            app_stack_capacity = image.stack_end - image.stack_begin;
-            memory_result = true;
-#endif
+            if (code == 0)
+                return nullptr;
 
             std::snprintf(message, sizeof(message), "APP returned %ld", static_cast<long>(code));
             return message;
@@ -231,32 +213,14 @@ const char *load_app(const portaos::Fat::Entry &file, char (&message)[32], lacon
     }
 
     return "APP error";
-
-#else
-    (void) file;
-    (void) message;
-    (void) root;
-    (void) display;
-    return "APP needs AHB data";
-
-#endif
 }
 
 void service(Browser &browser, lacon::Object &root, lacon::Group &group, portaos::ControlsKeyboard &keyboard, lacon::Display &display) {
     portaos::Fat::Entry file;
 
-#if PORTAOS_MEMORY_DIAGNOSTICS
-    if (browser->requested())
-        memory_result = false;
-#endif
-
     if (browser->take_app(file)) {
         if (portaos::controls::overflow())
             portaos::stop(0xe006);
-
-#if PORTAOS_MEMORY_DIAGNOSTICS
-        memory_result = false;
-#endif
 
         browser.reset();
 
@@ -265,8 +229,12 @@ void service(Browser &browser, lacon::Object &root, lacon::Group &group, portaos
 
         keyboard.reset();
         portaos::controls::discard();
-        browser = open_browser(root, group, true);
-        browser->error(result);
+        browser = open_browser(root, group, result != nullptr);
+
+        if (result)
+            browser->error(result);
+        else
+            scan(*browser);
         return;
     }
 
@@ -316,14 +284,7 @@ void service(Browser &browser, lacon::Object &root, lacon::Group &group, portaos
 
         service(browser, root, group, keyboard, display);
 
-#if PORTAOS_MEMORY_DIAGNOSTICS
-        if (memory_result)
-            browser->memory(portaos::heap_peak_bytes(), portaos::stack_used_bytes(), app_stack_used, app_stack_capacity);
-#endif
-
         check(display.refresh());
         asm volatile("wfi");
     }
 }
-
-uint32_t lcd_flush_cycles = 0;

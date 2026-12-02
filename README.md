@@ -36,15 +36,14 @@ RF TX не включается. SPI Flash, CPLD и SD автоматическ�
 ```sh
 export PATH=$HOME/toolchain/xpack-arm-none-eabi-gcc-15.2.1-1.1/bin:$PATH
 cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake \
-  -DCMAKE_C_FLAGS= -DCMAKE_CXX_FLAGS= -DCMAKE_ASM_FLAGS= \
-  -DPORTAOS_MEMORY_DIAGNOSTICS=OFF
+  -DCMAKE_C_FLAGS= -DCMAKE_CXX_FLAGS= -DCMAKE_ASM_FLAGS=
 cmake --build build -j4
 ```
 
 Пустые общие flags удаляют прежние M4 hard-float настройки из CMake cache;
 ISA теперь задаётся отдельно каждому target. Собираются согласованные файлы:
 
-- `build/portaos.bin` — **139888 B**, единый образ для SPI Flash.
+- `build/portaos.bin` — **139928 B**, единый образ для SPI Flash.
 - `build/apps/hello.app` — **1524 B**, скопировать на SD взамен старого hello.
 - `build/portaos.elf` — M0, **205280 B**; `build/portaos_m4.elf` — M4, **28516 B**.
 - `build/apps/dmr_voice.app` — **82436 B**, скопировать на SD.
@@ -65,7 +64,8 @@ XIP BIN не является DFU RAM-образом.
 выровненный по полю частоты; ниже история пяти вызовов `CC:0 12345 -> 323244`.
 Текущий вызов заполняет только первую строку, история сдвигается после окончания;
 последовательные повторы одинаковых CC/ID не добавляются. Кнопки RX/Stop и подписи кодека
-убраны; Exit останавливает приём через launcher. После предыдущего расширения
+убраны; Exit останавливает приём через launcher. При коде выхода 0 браузер
+автоматически пересканирует SD; ненулевой код показывается на экране. После предыдущего расширения
 resident API нужны согласованные firmware и оба .app. Сборка приложений:
 `python3.11 apps/dmr_voice/build.py` и `python3.11 apps/hello/build.py`.
 

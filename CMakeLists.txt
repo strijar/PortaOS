@@ -6,7 +6,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 option(PORTAOS_LCD_IPS "Mayhem IPS panel settings" OFF)
 option(PORTAOS_APP_VERIFY "Full two-pass app CRC and RAM readback" OFF)
-option(PORTAOS_MEMORY_DIAGNOSTICS "Heap and stack diagnostics" OFF)
 set(LACON_USE_FREETYPE OFF CACHE BOOL "" FORCE)
 set(LACON_USE_PNG OFF CACHE BOOL "" FORCE)
 set(LACON_RENDER_TARGET RGB565 CACHE STRING "" FORCE)
@@ -43,10 +42,10 @@ add_executable(portaos platform/lpc4320/startup_m0.S platform/lpc4320/app_call_m
 target_compile_options(portaos PRIVATE ${m0_flags})
 target_link_options(portaos PRIVATE ${m0_flags})
 target_compile_definitions(portaos PRIVATE PORTAOS_M0=1 PORTAOS_CORE_MHZ=200
-    PORTAOS_GUI=1 PORTAOS_INPUT=1 PORTAOS_SD_BROWSER=1 PORTAOS_XIP=1 PORTAOS_XIP_AHB_DATA=1
+    PORTAOS_XIP=1 PORTAOS_XIP_AHB_DATA=1
     PORTAOS_LCD_IPS=$<BOOL:${PORTAOS_LCD_IPS}>
     PORTAOS_APP_VERIFY=$<BOOL:${PORTAOS_APP_VERIFY}>
-    PORTAOS_MEMORY_DIAGNOSTICS=$<BOOL:${PORTAOS_MEMORY_DIAGNOSTICS}>)
+    PORTAOS_MEMORY_DIAGNOSTICS=0)
 target_link_libraries(portaos PRIVATE lacon_extra lacon)
 foreach(target portaos portaos_m4)
     target_sources(${target} PRIVATE platform/lpc4320/boot_trace.cpp)

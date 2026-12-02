@@ -2369,3 +2369,105 @@ Resident BIN 139888 B, M0/M4 ELF 205280/28516 B, без изменений.
 обработка возврата — system/sd_browser.cpp (только прочитан).
 Отдельная аппаратная проверка не требуется; следующий обычный Exit покажет 0.
 На устройстве новый код выхода ещё не подтверждён. Commit/push не выполнялись.
+
+
+## 2026-12-02 — очистка старых тестовых веток загрузчика
+
+В system/main.cpp удалены альтернативные экраны bring-up (цветные полосы,
+System started, input_test), измерение LCD flush и условные GUI/INPUT/SD_BROWSER
+ветки. Рабочий путь всегда создаёт GUI и запускает SD browser; Display::valid
+проверяется до передачи управления браузеру. В system/sd_browser.cpp удалены
+ветки PORTAOS_MEMORY_DIAGNOSTICS, замеры/вывод heap/MSP/PSP, неиспользуемый
+lcd_flush_cycles и fallback APP needs AHB data. Удалён SdBrowserView::memory.
+
+В CMake убраны старые GUI/INPUT/SD_BROWSER defines и пользовательская опция
+MEMORY_DIAGNOSTICS; для production явно задано 0. Отдельные host-тесты и их
+runtime diagnostics остаются инструментами разработки, не частью загрузчика.
+PORTAOS_APP_VERIFY сохранён: это проверка целостности приложения, не тестовый
+экран. Текущее значение OFF не изменялось. Проверки bounds/build ID, контекста
+CPU и обязательного park M4/остановки RF сохранены. Вывод APP returned 0 прежний.
+
+Изменены CMakeLists.txt, system/{main.cpp,sd_browser.cpp,sd_browser_view.hpp},
+tools/test_sd_browser.cpp, README.md, TODO.md, TODO_DMR.md.
+C++: clang-format и последующая проверка semantic-c-cpp-spacing.
+Lacon, аппаратные регистры, linker/startup и DSP не изменены.
+Чужие staged удаления DMR_PIPELINE.md/speech.hpp оставлены без изменений.
+
+Проверено: сборка images, linker ASSERT и проверка M0/M4 ISA/startup/banks/bridge;
+пересборка DMR/hello с проверкой imports/build ID; host sd_browser, app_format,
+app_reader, app_load — 4/4. DSP/QEMU повторно не запускался (DSP не менялся).
+```sh
+cmake --build build --target images -j4
+python3.11 apps/dmr_voice/build.py
+python3.11 apps/hello/build.py
+cmake --build build/host --target test_sd_browser test_app_load test_app_reader check_app -j4
+ctest --test-dir build/host -R '^(sd_browser|app_format|app_reader|app_load)$' --output-on-failure
+```
+
+Размеры: portaos.bin 139904 B; portaos.elf 205280 B; portaos_m4.elf 28516 B;
+dmr_voice.app 82436 B, GUI ELF 42696 B, DSP ELF 105248 B; hello.app 1524 B.
+Большинство удалённых веток уже исключались из binary; дополнительная проверка
+Display::valid увеличила итоговый BIN на 16 B.
+
+| Банк/образ | Секции, байты |
+|---|---|
+| Flash M4 | vectors/text/build_id/exidx 320/10580/36/8; LMA 11776/16384 |
+| Flash M0 | vectors/text/build_id/exidx/init_array 192/123192/36/8/4; LMA 123520 |
+| SRAM0 | boot ramfunc 220 временно; DSP .code 78248/98304 |
+| SRAM1 | DSP .data/.bss 520/28488; свободно 3760; PSP 8192 |
+| AHB0 | M0 .data/.bss/heap/MSP 88/4144/16384/8192 |
+| AHB1 | DMR UI .code 3556; .data/.bss 0 |
+| ETB | app stack 8192; IPC 180/256; M4 .data/.rx_copy/.bss/MSP 16/592/592/4096 |
+
+Build ID M0 изменён: заменить оба .app на SD вместе с прошивкой. Установка
+владельцем из проверенной HackRF USB firmware в RAM:
+```sh
+hackrf_spiflash -w build/portaos.bin
+```
+BIN остаётся XIP SPI Flash, не DFU RAM. Агент Flash/SD/CPLD не записывал.
+На устройстве новая сборка не проверена; следующий минимальный шаг при обычном
+обновлении — открыть DMR и выйти обратно в браузер. Отдельного аппаратного
+тестового цикла для удаления выключенных веток не требуется. Commit не создан.
+Reference: [текущая карта M0](platform/lpc4320/m0.ld),
+[рабочий контракт app loader](storage/app_load.hpp),
+[Lacon Display](lacon/src/display/display.cpp). Новых аппаратных решений нет.
+
+
+## 2026-12-02 — автоматический Rescan после штатного выхода
+
+После возврата приложения загрузчик сначала выполняет прежний teardown и
+проверки DSP/CPU. Только при успешном завершении и коде 0 возвращает nullptr
+как признак отсутствия ошибки. Браузер создаётся с фокусом на списке и сразу
+выполняет scan: повторная инициализация SD, mount и загрузка корневого каталога.
+При любом ненулевом коде показывает APP returned N с фокусом на Rescan.
+Ошибки загрузки, DSP/контекста и SD не скрываются успешным кодом приложения.
+Hello пока возвращает 42 и поэтому показывает его; DMR Voice возвращает 0.
+
+Изменены system/sd_browser.cpp, tools/test_sd_browser.cpp (ненулевой код),
+README.md, TODO.md, TODO_DMR.md. C++: clang-format и semantic-c-cpp-spacing.
+Сборка images/DMR/hello и host sd_browser прошли. Host проверяет браузер и
+вывод ошибки; аппаратный возврат из приложения проверяется при обычном Exit.
+```sh
+cmake --build build --target images -j4
+python3.11 apps/dmr_voice/build.py
+python3.11 apps/hello/build.py
+cmake --build build/host --target test_sd_browser -j4
+ctest --test-dir build/host -R '^sd_browser$' --output-on-failure
+```
+
+Размеры: portaos.bin 139928 B; portaos.elf 205280 B; portaos_m4.elf 28516 B;
+dmr_voice.app 82436 B, GUI ELF 42696 B, DSP ELF 105248 B; hello.app 1524 B.
+Flash M0 vectors/text/build_id/exidx/init_array 192/123212/36/8/4 B,
+LMA 123544 B. Остальные банки как в таблице очистки загрузчика выше:
+M4 Flash LMA 11776 B; SRAM0 DSP .code 78248 B; SRAM1 .data/.bss 520/28488 B,
+PSP 8192 B; AHB0 .data/.bss/heap/MSP 88/4144/16384/8192 B;
+AHB1 DMR .code/.data/.bss 3556/0/0 B; ETB app stack 8192 B, IPC 180/256 B,
+M4 .data/.rx_copy/.bss/MSP 16/592/592/4096 B.
+
+Установка согласованного комплекта: владелец из проверенной HackRF USB firmware
+в RAM выполняет `hackrf_spiflash -w build/portaos.bin`, затем заменяет оба .app
+на SD из build/apps. XIP BIN не предназначен для DFU RAM. Агент ничего
+на устройство не записывал. На железе новый переход ещё не подтверждён;
+следующий минимальный шаг — обычный Exit из DMR к списку файлов.
+Reference: system/sd_browser_view.hpp (init/rescan/load), storage/fat.cpp.
+Аппаратные решения, Lacon и DSP не изменены; commit не создан.

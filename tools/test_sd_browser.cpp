@@ -166,21 +166,8 @@ int main() {
     browser.error("No SD card");
     assert(std::strcmp(static_cast<lacon::Label *>(list->first_child())->text(), "No SD card") == 0);
 
-    browser.error("APP returned 42");
-    browser.memory(16384, 8192, 8192, 8192);
-
-    auto *memory_row = static_cast<lacon::Label *>(list->first_child()->next_sibling());
-
-    assert(std::strcmp(memory_row->text(), "Heap peak 16384 B") == 0);
-    memory_row = static_cast<lacon::Label *>(memory_row->next_sibling());
-    assert(std::strcmp(memory_row->text(), "MSP used 8192 B") == 0);
-    memory_row = static_cast<lacon::Label *>(memory_row->next_sibling());
-    assert(std::strcmp(memory_row->text(), "PSP 8192/8192 B") == 0);
-
-    const char *unchanged = memory_row->text();
-
-    browser.memory(16384, 8192, 8192, 8192);
-    assert(memory_row->text() == unchanged);
+    browser.error("APP returned -5");
+    assert(std::strcmp(static_cast<lacon::Label *>(list->first_child())->text(), "APP returned -5") == 0);
 
     // File activation is deferred until dispatch returns; extensions ignore case.
     std::memcpy(disk[21].data(), "LOADTESTAPP", 11);
