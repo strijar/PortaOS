@@ -2471,3 +2471,93 @@ M4 .data/.rx_copy/.bss/MSP 16/592/592/4096 B.
 следующий минимальный шаг — обычный Exit из DMR к списку файлов.
 Reference: system/sd_browser_view.hpp (init/rescan/load), storage/fat.cpp.
 Аппаратные решения, Lacon и DSP не изменены; commit не создан.
+
+
+## 2026-12-02 — HackRF USB как однонаправленное приложение
+
+По запросу владельца создан apps/hackrf адаптер оригинальной RAM-прошивки
+HackRF One. Использован уже добавленный владельцем submodule apps/hackrf/hackrf
+3088846ec851347982610c6255da45f237a17b83. Инициализирован его закреплённый
+libopencm3 cfc2f3451486f6f05cc5e05ff6b5308269980fe3; tracked исходники/ревизии
+обоих подмодулей не изменены. Все дополнительные исходники находятся снаружи.
+
+Обычный .app v2 содержит M0 launcher и цельный upstream HackRF RAM image.
+Передача управления по Mayhem: повторный park M4/RF off, закрытие GUI,
+RAM-only переключение SPIFI/core/PERIPH/APB/SDIO/SSP на IRC, M4MEMMAP SRAM0,
+PERIPH_RST и M0APP_RST. IRC обязателен: HackRF выключает Si5351, от которого
+до перехода тактируется PortaOS. Оригинальный startup восстанавливает .data,
+.bss и SGPIO M0, затем запускает USB. После перехода RAM/IRQ/ядра принадлежат
+HackRF; возврат только аппаратным Reset, снова загружающим PortaOS из Flash.
+
+Ядро, ABI/контейнер/loader, DMR и Lacon не менялись. Изменены/созданы:
+apps/hackrf/{CMakeLists.txt,build.py,main.cpp,handoff.S,ram_assert.ld,README.md},
+tools/{test_hackrf_gui.cpp,test_hackrf_app.py}, tools/host-tests/CMakeLists.txt,
+README.md, TODO.md. .gitmodules/gitlink добавлены владельцем раньше этой работы.
+Подготовленные удаления DMR_PIPELINE.md/speech.hpp оставлены как были.
+C++: clang-format и проверка semantic-c-cpp-spacing. GPL notices сохранены в
+handoff.S; лицензии upstream остаются в submodules, лицензия PortaOS не выбрана.
+
+Проверено:
+- Сборка оригинального hackrf_usb_ram.elf для HACKRF_ONE, RAM_MODE.
+- Linker ASSERT: image не пересекается с bulk buffer, .data/.bss со стеком,
+  M0 image и USB/shared области находятся по ожидаемым адресам.
+- Упаковка/полный validator, imports/build ID, отсутствие unresolved symbols.
+- Содержимое packed .text/exidx/.data load/M0 соответствует upstream ELF.
+- Узкий интерпретатор скомпилированного M0 handoff сверяет clock/remap/reset
+  MMIO writes, разрешает только RAM literal reads и запрещает stack/call.
+  Он не эмулирует реальную электронику/USB и не заменяет аппаратную проверку.
+- Host launcher: 9 сценариев ABI/vectors/park/status/GUI failure и handoff;
+  handoff невозможен до успешного park и закрытия GUI.
+
+Сборка и проверки:
+```sh
+git -C apps/hackrf/hackrf submodule update --init firmware/libopencm3
+python3.11 apps/hackrf/build.py
+cmake -S tools/host-tests -B build/host
+cmake --build build/host --target test_hackrf_gui -j4
+ctest --test-dir build/host -R '^hackrf_gui_start$' --output-on-failure
+```
+Установка: вручную скопировать build/apps/hackrf.app на SD и открыть его.
+Не загружать внутренние hackrf-ram.bin/ELF отдельно; firmware PortaOS остаётся
+прежней. При другой установленной версии ядра пересобрать .app против неё.
+
+Размеры: hackrf.app 56288 B; launcher ELF 37060 B; launcher .code 484 B,
+.data/.bss 0; upstream RAM image 55712 B; upstream RAM ELF с debug 1109180 B.
+
+| Банк после takeover | Использование |
+|---|---|
+| SRAM0 0x10000000–0x1000ffff | image 55712 B: text 53020, exidx 8, data load 1808, M0 image 876 |
+| SRAM0 0x10010000–0x10017fff | USB bulk buffer 32768 B |
+| SRAM1 0x10080000 | .data 1808 B; .bss 6564 B, конец 0x100821a4 |
+| SRAM1 0x10086000–0x10087fff | stack reserve 8192 B; SP 0x10087fe0, 32 B IAP reserve |
+| AHB0 0x20000000–0x20006fff | M0 SGPIO image 876 B |
+| AHB0 0x20007000–0x20007fff | original m0_state |
+| AHB1/ETB 0x20008000–0x2000ffff | USB sample buffer 32768 B |
+
+До takeover прежний loader использует AHB1 launcher и ETB app stack 8192 B.
+Resident без изменений: portaos.bin 139928 B, M0/M4 ELF 205280/28516 B.
+SPI Flash .text и банки ядра прежние (таблица выше), DMR/hello не пересобирались.
+
+На железе ничего не загружалось: USB enumeration, IQ RX, LCD и H4M power ещё
+не подтверждены. Следующий минимальный шаг владельцем: открыть hackrf.app,
+выполнить hackrf_info, затем короткий RX (команды в apps/hackrf/README.md),
+Reset и проверить возврат браузера. RF TX не включался; утилиты записи
+SPI Flash/CPLD/SD не запускались. Оригинальный startup HackRF при ручном запуске
+приложения загружает временный SRAM-битстрим CPLD; EEPROM/Flash не обновляет.
+Оригинальные USB команды управления сохранены, агент их не отправлял.
+
+Reference: [Mayhem core control](../portapack-mayhem.strijar/firmware/application/core_control.cpp),
+[Mayhem shutdown/IRC](../portapack-mayhem.strijar/firmware/application/portapack.cpp),
+[HackRF startup](apps/hackrf/hackrf/firmware/hackrf_usb/hackrf_usb.c),
+[HackRF clocks](apps/hackrf/hackrf/firmware/common/cpu_clock.c),
+[libopencm3 layout](apps/hackrf/hackrf/firmware/libopencm3/lib/lpc43xx/m4/libopencm3_lpc43xx.ld).
+Commit/push не выполнялись.
+
+
+## 2026-12-02 — HackRF app: аппаратное подтверждение владельца
+
+Владелец сообщил «работает» и запросил коммит. Работа HackRF-приложения
+на устройстве подтверждена в целом; отдельные результаты USB/RX/Reset
+и TX не перечислены и не отмечаются как самостоятельные выполненные тесты.
+Обновлены README.md и apps/hackrf/README.md. Повторная сборка и аппаратные
+проверки для фиксации подтверждения не требуются. Код и размеры прежние.

@@ -28,9 +28,9 @@ RF TX не включается. SPI Flash, CPLD и SD автоматическ�
 
 ## Сборка и проверка DMR
 
-Нужен только подмодуль `lacon`. Минимальный набор SGPIO/GPIO из HackRF и
+Для ядра и DMR нужен только подмодуль `lacon`. Минимальный набор SGPIO/GPIO из HackRF и
 четыре заголовка libopencm3 находятся в [third_party/hackrf_rx](third_party/hackrf_rx/README.md).
-Внешние подмодули HackRF/libopencm3 больше не нужны. Исходники перенесены без
+Внешние подмодули HackRF/libopencm3 для ядра и DMR не нужны. Исходники перенесены без
 изменений; образ прошивки побайтно совпадает с рабочим вариантом до переноса.
 
 ```sh
@@ -68,6 +68,23 @@ XIP BIN не является DFU RAM-образом.
 автоматически пересканирует SD; ненулевой код показывается на экране. После предыдущего расширения
 resident API нужны согласованные firmware и оба .app. Сборка приложений:
 `python3.11 apps/dmr_voice/build.py` и `python3.11 apps/hello/build.py`.
+
+## HackRF USB
+
+Добавлено приложение [apps/hackrf](apps/hackrf/README.md): оригинальный HackRF One
+RAM image из подключённого владельцем submodule. Оно забирает оба ядра и USB;
+возврат в PortaOS — кнопкой Reset. Ядро/ABI не менялись.
+
+```sh
+git -C apps/hackrf/hackrf submodule update --init firmware/libopencm3
+python3.11 apps/hackrf/build.py
+```
+
+Скопировать `build/apps/hackrf.app` (56288 B) на SD. Перепрошивка PortaOS не нужна,
+если приложение собрано против установленного ядра. Сборка и программные
+проверки прошли; владелец подтвердил работу приложения на устройстве.
+Команды аппаратной проверки и особенности штатного CPLD startup — в
+[README приложения](apps/hackrf/README.md).
 
 ## GUI и приложения
 
