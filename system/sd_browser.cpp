@@ -111,9 +111,9 @@ const char *load_app(const portaos::Fat::Entry &file, char (&message)[32], lacon
     if (!portaos::dsp_parked())
         portaos::stop(0xe032);
 
-    const auto result = portaos::app::load(volume, file, reinterpret_cast<uintptr_t>(__app_code_start), map, nullptr, image, __kernel_build_id, PORTAOS_APP_VERIFY);
+    const auto result = portaos::app::load(volume, file, reinterpret_cast<uintptr_t>(__app_code_start), map, nullptr, image, __kernel_build_id);
 
-    // Metadata bounds/build ID are always checked; full CRC/readback is configurable.
+    // One-pass ELF load; valid bounds, build identity and entries precede launch.
 
     switch (result) {
         case portaos::app::Error::None: {
@@ -224,15 +224,6 @@ const char *load_app(const portaos::Fat::Entry &file, char (&message)[32], lacon
 
         case portaos::app::Error::Range:
             return "Invalid APP memory";
-
-        case portaos::app::Error::Checksum:
-            return "APP CRC mismatch";
-
-        case portaos::app::Error::Changed:
-            return "APP changed";
-
-        case portaos::app::Error::Memory:
-            return "APP RAM mismatch";
     }
 
     return "APP error";

@@ -32,7 +32,7 @@ extern "C" int32_t app_entry(const portaos::app::Context *context) {
 
     const auto *vectors = reinterpret_cast<const uint32_t *>(0x10000000);
 
-    // Upstream RAM ELF is linked at the M4 shadow alias (0). The packer
+    // Upstream RAM ELF is linked at the M4 shadow alias (0). The build
     // checks the complete image; check the critical reset state here too.
 
     if ((vectors[0] & 7) || vectors[0] < 0x10086000 || vectors[0] > 0x10088000 ||

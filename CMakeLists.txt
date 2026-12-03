@@ -9,7 +9,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 option(PORTAOS_LCD_IPS "Mayhem IPS panel settings" OFF)
-option(PORTAOS_APP_VERIFY "Full two-pass app CRC and RAM readback" OFF)
 
 set(LACON_USE_FREETYPE OFF CACHE BOOL "" FORCE)
 set(LACON_USE_PNG OFF CACHE BOOL "" FORCE)
@@ -49,7 +48,7 @@ target_compile_definitions(portaos_m4 PRIVATE PORTAOS_XIP=1 PORTAOS_XIP_AHB_DATA
 add_executable(portaos platform/lpc4320/startup_m0.S platform/lpc4320/app_call_m0.S
     platform/lpc4320/platform_m0.cpp platform/lpc4320/runtime.cpp
     boards/h4m/rffc5072.cpp boards/h4m/max2837.cpp boards/h4m/rf_bus.cpp boards/h4m/sample_clock.cpp boards/h4m/clock_bus.cpp boards/h4m/audio.cpp boards/h4m/lcd.cpp boards/h4m/sd.cpp boards/h4m/controls.cpp boards/h4m/input.cpp
-    storage/fat.cpp storage/app_image.cpp storage/app_load.cpp
+    storage/fat.cpp storage/app_load.cpp storage/app_elf.cpp
     system/main.cpp system/theme.cpp system/app_gui.cpp system/sd_browser.cpp
     fonts/jetbrains_12.cpp fonts/jetbrains_16.cpp)
 
@@ -58,7 +57,6 @@ target_link_options(portaos PRIVATE ${m0_flags})
 target_compile_definitions(portaos PRIVATE PORTAOS_M0=1 PORTAOS_CORE_MHZ=200
     PORTAOS_XIP=1 PORTAOS_XIP_AHB_DATA=1
     PORTAOS_LCD_IPS=$<BOOL:${PORTAOS_LCD_IPS}>
-    PORTAOS_APP_VERIFY=$<BOOL:${PORTAOS_APP_VERIFY}>
     PORTAOS_MEMORY_DIAGNOSTICS=0)
 
 target_link_libraries(portaos PRIVATE lacon_extra lacon)
@@ -117,15 +115,8 @@ add_custom_target(images ALL
         ${CMAKE_CURRENT_BINARY_DIR}/portaos.bin
     DEPENDS portaos portaos_m4 VERBATIM)
 
-add_custom_target(apps ALL
-    COMMAND ${CMAKE_COMMAND} -S ${CMAKE_CURRENT_SOURCE_DIR}/tools/host-tests
-        -B ${CMAKE_CURRENT_BINARY_DIR}/host -DCMAKE_BUILD_TYPE=Debug
-    COMMAND ${CMAKE_COMMAND} -E env --unset=MAKEFLAGS --unset=MFLAGS
-        ${CMAKE_COMMAND} --build ${CMAKE_CURRENT_BINARY_DIR}/host --target check_app --parallel 1
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/apps/hello/build.py
-        --firmware $<TARGET_FILE:portaos> --validator ${CMAKE_CURRENT_BINARY_DIR}/host/check_app
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/apps/dmr_voice/build.py
-        --firmware $<TARGET_FILE:portaos> --validator ${CMAKE_CURRENT_BINARY_DIR}/host/check_app
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/apps/hackrf/build.py
-        --firmware $<TARGET_FILE:portaos> --validator ${CMAKE_CURRENT_BINARY_DIR}/host/check_app
-    DEPENDS images VERBATIM)
+add_custom_target(apps ALL DEPENDS images)
+
+add_subdirectory(apps/hello)
+add_subdirectory(apps/dmr_voice)
+add_subdirectory(apps/hackrf)

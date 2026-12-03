@@ -26,17 +26,24 @@
 
 namespace portaos::app {
 
-// Maps an app segment with validated metadata to writable memory. All mappings are
+// Maps an app segment with validated bounds to writable memory. All mappings are
 // resolved before the first write. The target must not alias firmware state,
 // the reader, or another segment. Host tests use bounded backing arrays.
 
 using Map = uint8_t *(*) (void *, uint32_t address, uint32_t size);
 
-// Two full reads, identical metadata, CRC on each pass. No code execution.
+// ELF: one sequential pass, no CRC/readback; a valid PortaOS note is required
+// before publishing image. Payload may be written before the note is checked.
+// No code execution in the loader.
 // On failure image is empty; app RAM may contain partial data and must not run.
-// verify=false: metadata validation followed by a single payload read, no CRC/readback.
 // BSS is zeroed after successful loading. File is closed on return.
 
-Error load(Fat &volume, const Fat::Entry &file, uint32_t hot_end, Map map, void *target, Image &image, const uint8_t *build_id = nullptr, bool verify = true) noexcept;
+Error load(Fat &volume, const Fat::Entry &file, uint32_t hot_end, Map map, void *target, Image &image, const uint8_t *build_id = nullptr) noexcept;
+
+// ELF stream starts at byte zero. No seek or whole-file buffer; on any failure
+// image is empty and partially written application RAM must never be executed.
+// hot_end/build_id come from the trusted kernel; null build_id is for fixtures.
+
+Error load_elf(Reader read, void *source, uint32_t file_size, uint32_t hot_end, Map map, void *target, Image &image, const uint8_t *build_id = nullptr) noexcept;
 
 }

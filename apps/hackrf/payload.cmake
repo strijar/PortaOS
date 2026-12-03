@@ -1,0 +1,41 @@
+execute_process(COMMAND "${READELF}" -sW "${ELF}"
+    OUTPUT_VARIABLE symbols RESULT_VARIABLE result)
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "Cannot read HackRF symbols")
+endif()
+foreach(name reset_handler _data _ebss _stack)
+    if(NOT symbols MATCHES " +[0-9]+: +([0-9a-fA-F]+) +[0-9]+ +[^ \n]+ +(GLOBAL|WEAK) +DEFAULT +[^ \n]+ +${name}([\r\n]|$)")
+        message(FATAL_ERROR "Missing HackRF symbol ${name}")
+    endif()
+    math(EXPR ${name} "0x${CMAKE_MATCH_1}")
+endforeach()
+execute_process(COMMAND "${NM}" --undefined-only "${ELF}"
+    OUTPUT_VARIABLE undefined RESULT_VARIABLE result)
+if(NOT result EQUAL 0 OR NOT undefined STREQUAL "")
+    message(FATAL_ERROR "Unresolved HackRF symbols: ${undefined}")
+endif()
+
+file(SIZE "${OUT}/hackrf-ram.bin" image_size)
+if(image_size LESS_EQUAL 1024 OR image_size GREATER 65536)
+    message(FATAL_ERROR "HackRF RAM image exceeds its bank")
+endif()
+file(READ "${OUT}/hackrf-ram.bin" vectors LIMIT 8 HEX)
+foreach(index RANGE 0 1)
+    set(value 0)
+    foreach(byte RANGE 0 3)
+        math(EXPR offset "${index} * 8 + ${byte} * 2")
+        string(SUBSTRING "${vectors}" ${offset} 2 part)
+        math(EXPR value "${value} | (0x${part} << (${byte} * 8))")
+    endforeach()
+    set(vector${index} ${value})
+endforeach()
+math(EXPR thumb "${reset_handler} & 1")
+if(NOT vector0 EQUAL 0x10087fe0 OR NOT vector0 EQUAL _stack OR
+   NOT vector1 EQUAL reset_handler OR NOT thumb OR reset_handler LESS 0x401 OR
+   reset_handler GREATER_EQUAL image_size OR NOT _data EQUAL 0x10080000 OR _ebss GREATER 0x10086000)
+    message(FATAL_ERROR "HackRF RAM vectors/data/stack layout changed")
+endif()
+
+math(EXPR entry "0x10000000 + ${reset_handler}" OUTPUT_FORMAT HEXADECIMAL)
+file(WRITE "${OUT}/hackrf-layout.ld"
+    "/* Physical alias for validation only; launch uses reset/remap, not DSP Start. */\n__m4_entry = ${entry};\n__m4_stack_begin = 0x10086000;\n__m4_stack_end = 0x10088000;\n__hackrf_size = ${image_size};\n")

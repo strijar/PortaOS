@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check packed HackRF RAM startup and execute the tiny M0 handoff's MMIO trace.
+"""Check ELF-embedded HackRF RAM startup and execute the tiny M0 handoff's MMIO trace.
 
 This validates the binary, not LPC43xx reset/clock behavior or USB on hardware.
 """
@@ -59,11 +59,15 @@ def check_handoff(elf):
 
 
 def check_image(image, hackrf):
-    data = image.read_bytes()
-    count = struct.unpack_from('<I', data, 20)[0]
-    segments = [struct.unpack_from('<5I', data, 52 + i * 20) for i in range(count)]
-    payload = next(s for s in segments if s[1] == 0x10000000 and s[4] == 3)
-    raw = data[payload[0]:payload[0] + payload[2]]
+    elf = Elf(image)
+    data = elf.data
+    offset = struct.unpack_from('<I', data, 28)[0]
+    stride, count = struct.unpack_from('<HH', data, 42)
+    assert stride == 32
+    segments = [struct.unpack_from('<8I', data, offset + i * stride) for i in range(count)]
+    payload = next(s for s in segments if s[0] == 1 and s[2] == 0x10000000 and s[6] == 5)
+    assert payload[3] == payload[2] and payload[4] == payload[5]
+    raw = data[payload[1]:payload[1] + payload[4]]
     stack, reset = struct.unpack_from('<2I', raw)
     if stack != 0x10087fe0 or reset != hackrf.symbols()['reset_handler'][0]:
         raise ValueError('packed vectors differ from upstream ELF')
@@ -91,4 +95,4 @@ if __name__ == '__main__':
     args = parser.parse_args()
     check_handoff(Elf(args.launcher))
     check_image(args.image, Elf(args.hackrf))
-    print('HackRF packed vectors/data/M0 image and RAM-only IRC/remap/reset handoff: OK (hardware not emulated)')
+    print('HackRF ELF vectors/data/M0 image and RAM-only IRC/remap/reset handoff: OK (hardware not emulated)')

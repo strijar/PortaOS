@@ -26,7 +26,7 @@
 
 namespace portaos::app {
 
-constexpr uint32_t Version = 2, MaxSegments = 8, HeaderSize = 52, SegmentSize = 20;
+constexpr uint32_t MaxSegments = 8;
 
 struct Segment {
     uint32_t offset, address, file_size, memory_size, flags;
@@ -42,19 +42,10 @@ enum class Error { None,
                    Io,
                    Format,
                    Layout,
-                   Range,
-                   Checksum,
-                   Changed,
-                   Memory };
+                   Range };
 
 // Exact sequential read: return false for short read or I/O error. No RAM writes.
 
 using Reader = bool (*)(void *, uint8_t *, size_t);
-
-// hot_end/build_id come from the trusted kernel, never from the app file.
-// Null build_id means twenty zero bytes, for host fixtures only.
-
-uint32_t layout_id(uint32_t hot_end, const uint8_t *build_id = nullptr) noexcept;
-Error    validate(Reader read, void *context, uint32_t file_size, uint32_t hot_end, Image &image, const uint8_t *build_id = nullptr, bool verify_payload = true) noexcept;
 
 }

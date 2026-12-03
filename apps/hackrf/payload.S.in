@@ -1,0 +1,10 @@
+.syntax unified
+.thumb
+
+/* Preserve the entire shadow-linked image, including .data load bytes and M0.
+ * HackRF startup initializes its own RAM after the one-way core handoff. */
+.section .m4.code,"ax",%progbits
+.balign 4
+.incbin "@hackrf_out@/hackrf-ram.bin"
+
+.section .note.GNU-stack,"",%progbits

@@ -1,0 +1,15 @@
+.syntax unified
+.thumb
+
+/* PortaOS note v1, C++ ABI 2. M4 fields are zero for an M0-only app. */
+.section .note.portaos,"",%note
+.balign 4
+.long 8, 48, 1
+.asciz "PortaOS"
+.balign 4
+.long 1, 2
+.incbin "@app_out@/kernel-build-id.bin", 16, 20
+.long __app_stack_begin, __app_stack_end
+.long __m4_entry, __m4_stack_begin, __m4_stack_end
+
+.section .note.GNU-stack,"",%progbits

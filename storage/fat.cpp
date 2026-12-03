@@ -364,7 +364,7 @@ bool Fat::list(uint32_t skip, Entry *entries, size_t capacity, size_t &count, bo
 }
 
 void Fat::close() noexcept {
-    buffered_sector_ = 0xffffffff; // Includes reopen and mount; CRC passes stay independent.
+    buffered_sector_ = 0xffffffff; // Includes reopen and mount; do not retain stale sectors.
     file_open_ = false;
     file_cluster_ = file_remaining_ = file_offset_ = 0;
 }

@@ -1,0 +1,13 @@
+/* Already linked M4 bytes; this wrapper is assembled for Cortex-M0. */
+.syntax unified
+.thumb
+
+.section .m4.code,"ax",%progbits
+.balign 4
+.incbin "@dmr_out@/dsp-code.bin"
+
+.section .m4.data,"aw",%progbits
+.balign 4
+.incbin "@dmr_out@/dsp-data.bin"
+
+.section .note.GNU-stack,"",%progbits

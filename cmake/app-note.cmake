@@ -1,0 +1,5 @@
+file(SIZE "${NOTE}" id_size)
+file(READ "${NOTE}" id_header LIMIT 16 HEX)
+if(NOT id_size EQUAL 36 OR NOT id_header STREQUAL "040000001400000003000000474e5500")
+    message(FATAL_ERROR "Expected the kernel GNU SHA1 build-id note")
+endif()

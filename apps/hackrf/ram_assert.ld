@@ -3,6 +3,8 @@
  */
 
 ASSERT(ADDR(.text) == 0, "HackRF must use the M4 shadow alias")
+/* ld expressions use the code address; payload.cmake checks the Thumb vector. */
+ASSERT(reset_handler >= 0x400 && reset_handler < SIZEOF(.text), "HackRF reset outside text")
 ASSERT(LOADADDR(.m0_text) + SIZEOF(.m0_text) <= 0x10000, "HackRF code overlaps USB bulk buffer")
 ASSERT(_data == 0x10080000 && _ebss <= 0x10086000, "HackRF data overlaps reserved stack")
 ASSERT(_stack == 0x10087fe0, "HackRF stack/IAP reserve changed")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep/export symbols from kernel libraries; no widget-specific factory table.
+"""Keep exported symbols in kernel libraries; no widget-specific factory table.
 Additional libraries (e.g. future DSP) use the same --archive mechanism.
 """
 import argparse
@@ -39,7 +39,7 @@ class Elf:
             raise ValueError('expected GNU SHA1 build-id note')
         return note[16:]
 
-    def symbols(self):
+    def symbols(self, include_local=False):
         result = {}
         for section in self.sections:
             if section[1] != 2:
@@ -49,7 +49,7 @@ class Elf:
             strings = self.section_data(self.sections[section[6]])
             for offset in range(section[4], section[4] + section[5], 16):
                 name, value, size, info, other, index = struct.unpack_from('<IIIBBH', self.data, offset)
-                if index and info >> 4 in (1, 2):
+                if index and (include_local or info >> 4 in (1, 2)):
                     result[self.string(strings, name)] = (value, info & 15, index)
         return result
 
@@ -65,32 +65,14 @@ def archive_symbols(nm, archives):
     return sorted(names)
 
 
-def export(elf, names, output):
-    symbols = Elf(elf).symbols()
-    lines = ['/* Exact kernel build; typed absolute symbols, no code/data copies. */', '.syntax unified', '.thumb']
-    for name in names:
-        value, kind, index = symbols[name]
-        if kind == 2 and not value & 1:
-            raise ValueError(f'exported function is not Thumb: {name}')
-        lines.append(f'.global {name}')
-        lines.append(f'.type {name}, %' + ('function' if kind == 2 else 'object'))
-        lines.append(('.thumb_set ' if kind == 2 else '.set ') + f'{name}, 0x{value:08x}')
-    Path(output).write_text('\n'.join(lines) + '\n')
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--nm', required=True)
     parser.add_argument('--archive', action='append', required=True)
     parser.add_argument('--keep', required=True, type=Path)
-    parser.add_argument('--elf', type=Path)
-    parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     names = archive_symbols(args.nm, args.archive)
-    if args.elf:
-        export(args.elf, names, args.output)
-    else:
-        args.keep.write_text('\n'.join('--require-defined=' + name for name in names) + '\n')
+    args.keep.write_text('\n'.join('--require-defined=' + name for name in names) + '\n')
 
 
 if __name__ == '__main__':

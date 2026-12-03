@@ -1,0 +1,40 @@
+# Read the actual DSP link result, never infer BSS size from the raw binaries.
+# readelf preserves the Thumb bit on function symbols; nm hides it.
+execute_process(COMMAND "${READELF}" -sW "${DSP}"
+    OUTPUT_VARIABLE symbols RESULT_VARIABLE result)
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "Cannot read M4 symbols")
+endif()
+execute_process(COMMAND "${NM}" --undefined-only "${DSP}"
+    OUTPUT_VARIABLE undefined RESULT_VARIABLE result)
+if(NOT result EQUAL 0 OR NOT undefined STREQUAL "")
+    message(FATAL_ERROR "Unresolved M4 symbols: ${undefined}")
+endif()
+
+execute_process(COMMAND "${READELF}" -SW "${DSP}"
+    OUTPUT_VARIABLE sections RESULT_VARIABLE result)
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "Cannot read M4 sections")
+endif()
+string(REPLACE "\n" ";" lines "${sections}")
+foreach(line IN LISTS lines)
+    if(line MATCHES "\\] +([^ ]+) +(REL|RELA) ")
+        message(FATAL_ERROR "M4 payload has relocations: ${line}")
+    endif()
+    if(line MATCHES "\\] +([^ ]+) +[^ ]+ +[0-9a-f]+ +[0-9a-f]+ +([0-9a-f]+) +[0-9a-f]+ +[WAXMSILOGTCExop]*A[WAXMSILOGTCExop]* ")
+        set(section_name "${CMAKE_MATCH_1}")
+        set(section_size "${CMAKE_MATCH_2}")
+        if(NOT section_name MATCHES "^\\.(code|data|bss)$" AND NOT section_size MATCHES "^0+$")
+            message(FATAL_ERROR "Unpacked M4 section: ${line}")
+        endif()
+    endif()
+endforeach()
+
+set(layout "/* Generated from dsp.elf by CMake and readelf. */\n")
+foreach(name entry code_start code_size data_start data_size bss_start bss_size stack_begin stack_end)
+    if(NOT symbols MATCHES " +[0-9]+: +([0-9a-fA-F]+) +[0-9]+ +[^ \n]+ +GLOBAL +DEFAULT +[^ \n]+ +__m4_${name}([\r\n]|$)")
+        message(FATAL_ERROR "Missing DSP symbol __m4_${name}")
+    endif()
+    string(APPEND layout "__m4_${name} = 0x${CMAKE_MATCH_1};\n")
+endforeach()
+file(WRITE "${OUT}/m4-layout.ld" "${layout}")
