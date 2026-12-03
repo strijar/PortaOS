@@ -5,6 +5,7 @@
  * Copyright (C) 2026 Pezsma
  * GPL-2.0-or-later; see licenses/GPL-2.0.txt.
  */
+
 #include "rf_bus.hpp"
 #include "max2837.hpp"
 #include "rffc5072.hpp"
@@ -49,11 +50,13 @@ void delay_us(unsigned us) noexcept {
 bool branch(uintptr_t address) noexcept {
     reg(address) = 2;
     reg(address) = 3;
+
     return wait(address + 4, 1, 1);
 }
 
 bool power_on() noexcept {
     // Only borrow APB1 while I2C is idle and audio/RX DMA are stopped.
+
     constexpr uintptr_t apb1 = 0x40050080, i2c = 0x400a1000, clock = 0x40051208;
     const uint32_t      saved = reg(apb1);
     InterruptGuard      guard;
@@ -68,6 +71,7 @@ bool power_on() noexcept {
 
     // As with SSP1, an inherited running clock is not peripheral ownership.
     // Reset below precedes routing MCPWM to !VAA_ENABLE.
+
     bool ok = branch(clock);
 
     if (ok) {
@@ -78,6 +82,7 @@ bool power_on() noexcept {
     if (ok) {
         // Mayhem: 256/2 at ~96 MHz. At 200 MHz use 512/4: 2.56 us,
         // initial low pulse 20 ns, same 1/128 duty, seven ramp steps.
+
         reg(pwm + 0x20) = 0;
         reg(pwm + 0x38) = 508;
         reg(pwm + 0x2c) = 512;
@@ -116,7 +121,9 @@ bool transfer(bool max, uint16_t tx, uint16_t &rx) noexcept {
         return false;
 
     reg(ssp + 4) = 0;
+
     // 200 MHz / CPSR 2 / (SCR+1): 12.5 MHz MAX2837, 20 MHz MAX5864.
+
     reg(ssp) = max ? (7u << 8) | 15 : (4u << 8) | 7;
     reg(ssp + 4) = 2;
 
@@ -202,6 +209,7 @@ bool mixer_transfer(bool read, uint8_t address, uint16_t &value) noexcept {
 
     // Mayhem's three-wire protocol: 9 address bits, two turnaround clocks
     // on reads, 16 data bits, two idle clocks. Sample before rising edge.
+
     const auto bits = [](uint16_t out, unsigned count) {
         uint16_t in = 0;
 
@@ -273,6 +281,7 @@ bool stop() noexcept {
         return false;
 
     // Hold control lines low before VAA off, avoiding back-power via CS.
+
     pin(0, 15, false);
     pin(2, 7, false);
     reg(0x40052600) = 2;
@@ -300,6 +309,7 @@ int32_t prepare() noexcept {
     // Assert shutdown pins and CS low before VAA to avoid powering the rail
     // through MAX2837 inputs. These are dedicated pre-r6 pins, not LCD bus.
     // Mayhem's initial Receive/Mid/bypass path, amplifiers off.
+
     output(6, 7, 5, 15, false, 4);
     output(2, 5, 5, 5, true, 4);
     output(6, 8, 5, 16, true, 4);
@@ -331,6 +341,7 @@ int32_t prepare() noexcept {
     // SSP1 clock RUN bits can be set after reset/USB firmware. They are not
     // ownership flags. Reset SSP1 with both clocks running, then disable its
     // engine/IRQ/DMA before VAA; do not inherit an old SPI transfer or mode.
+
     reg(0x40050098) = 0x0e000800;
 
     if (!branch(0x40051628) || !branch(0x40052600)) {
@@ -420,7 +431,8 @@ int32_t retune_rx(uint32_t frequency, uint32_t lna_db, uint32_t vga_db) noexcept
 }
 
 int32_t prepare_rx(uint32_t frequency, uint32_t lna_db, uint32_t vga_db) noexcept {
-    // Initial DMR scope: VHF/UHF, fixed Fs=2.4576 MHz, RF amp/bias off.
+    // RF amp/bias off.
+
     if (frequency < 100000000u || frequency > 1000000000u ||
         lna_db > 40 || lna_db % 8 || vga_db > 62 || vga_db % 2)
         return -8;
@@ -436,6 +448,7 @@ int32_t prepare_rx(uint32_t frequency, uint32_t lna_db, uint32_t vga_db) noexcep
     }
 
     // Receive/Low, mixer inserted, LPF selected; TX/amps remain off.
+
     pin(5, 16, false);
     pin(2, 12, false);
     pin(1, 0, false);

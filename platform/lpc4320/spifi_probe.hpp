@@ -15,6 +15,7 @@ struct SpifiProbe {
 };
 
 // Read-only probe, called after DWT starts, before input IRQs are enabled.
+
 void spifi_probe(SpifiProbe &result) noexcept;
 
 }

@@ -7,6 +7,7 @@
 .global portaos_rx_copy
 .type portaos_rx_copy,%function
 .thumb_func
+
 portaos_rx_copy:
     /* r0 = word-aligned snapshot, r1 = word-aligned DMA source.
      * IRQs remain enabled; the caller rejects a concurrently overwritten block. */

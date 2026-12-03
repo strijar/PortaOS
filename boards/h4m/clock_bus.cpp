@@ -3,6 +3,7 @@
  * Copyright (C) 2014, 2017 Jared Boone, ShareBrained Technology, Inc.
  * GPL-2.0-or-later; see licenses/GPL-2.0.txt.
  */
+
 #include "clock_bus.hpp"
 #include "platform/lpc4320/platform.hpp"
 #include "platform/lpc4320/i2c_start.hpp"
@@ -32,12 +33,14 @@ bool start(uint8_t address, bool repeated = false) noexcept {
     reg(bus + 0x18) = 32;
     reg(bus + 8) = address;
     reg(bus + 0x18) = 8;
+
     return state((address & 1) ? 0x40 : 0x18);
 }
 
 bool send(uint8_t value) noexcept {
     reg(bus + 8) = value;
     reg(bus + 0x18) = 8;
+
     return state(0x28);
 }
 

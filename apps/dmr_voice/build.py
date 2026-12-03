@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+
 """Build the freestanding ABI-2 dual-core DMR app against the current firmware layout."""
 
 import argparse
@@ -32,6 +33,7 @@ run(tool('gcc'), '-mcpu=cortex-m0', '-mthumb', '-mfloat-abi=soft', '-c', exports
 out = args.firmware.parent / 'apps/dmr_voice'
 out.mkdir(parents=True, exist_ok=True)
 script = (ROOT / 'apps/hello/app.ld.in').read_text().replace('@HOT_END@', hex(hot))
+
 (out / 'app.ld').write_text(script)
 
 # GUI allocations use the resident M0 allocator; no separate app C++ runtime.
@@ -59,12 +61,18 @@ manifest = dict(entry=symbols['app_entry'] | 1,
                           dict(file='data.bin', address=0x2000b000, memory_size=symbols['__app_data_end'] - 0x2000b000)])
 
 # M4 is independently linked; no M0 C++ symbols or constructors cross cores.
+
 flags = ['-mcpu=cortex-m4', '-mthumb', '-mfpu=fpv4-sp-d16', '-mfloat-abi=hard',
          '-O2', '-ffunction-sections', '-fdata-sections', '-fno-unwind-tables',
          '-fno-asynchronous-unwind-tables', '-I'+str(ROOT), '-I'+str(ROOT/'apps/dmr_voice/phy/include'), '-I'+str(ROOT/'apps/dmr_voice/phy/src'), '-Wa,-I'+str(ROOT)]
 objects = []
+
 for name in ['dsp.cpp', 'vocoder/decoder.cpp', 'vocoder/vocoder_rx.S',
-             'vocoder/vocoder_common.S', 'ambe_fec.c', 'pipeline.cpp', 'live_rx.cpp', 'frontend.cpp', 'call_info.cpp', 'receiver.c', 'phy/src/burst.c', 'phy/src/data.c', 'phy/src/embedded.c', 'phy/src/voice.c', 'phy/src/phy/rx.c', 'phy/src/phy/discriminator.c', 'phy/src/phy/matched_filter.c', 'phy/src/phy/sync.c', 'phy/src/phy/sync_detector.c']:
+             'vocoder/vocoder_common.S', 'ambe_fec.c', 'pipeline.cpp', 
+             'live_rx.cpp', 'frontend.cpp', 'call_info.cpp', 'receiver.c', 
+             'phy/src/burst.c', 'phy/src/data.c', 'phy/src/embedded.c', 
+             'phy/src/voice.c', 'phy/src/phy/rx.c', 'phy/src/phy/discriminator.c', 
+             'phy/src/phy/matched_filter.c', 'phy/src/phy/sync.c', 'phy/src/phy/sync_detector.c']:
     source = ROOT / 'apps/dmr_voice' / name
     obj = out / (source.name + '.o')
     compiler = tool('gcc') if source.suffix == '.c' else tool('g++')
@@ -72,16 +80,22 @@ for name in ['dsp.cpp', 'vocoder/decoder.cpp', 'vocoder/vocoder_rx.S',
     # Mayhem DMR target uses -O2 for the complete DSP path.
     run(compiler, *flags, *extra, '-c', source, '-o', obj)
     objects.append(obj)
+
 run(tool('g++'), *flags, '-nostdlib', '-T', ROOT/'apps/dmr_voice/dsp.ld',
     *objects, '-Wl,--gc-sections,-z,noexecstack,-Map='+str(out/'dsp.map'), '-lm', '-lc', '-lgcc', '-o', out/'dsp.elf')
+
 dsp_elf = Elf(out/'dsp.elf')
+
 for name, section in dsp_elf.named.items():
     if section[2] & 2 and section[5] and name not in ('.code', '.data', '.bss'):
         raise ValueError(f'unpacked DSP section: {name}')
+
     if section[1] in (4, 9) and section[5]:
         raise ValueError('DSP payload must be fully linked, without relocations')
+
 if subprocess.check_output([tool('nm'), '-u', str(out/'dsp.elf')], text=True).strip():
     raise ValueError('unresolved DSP symbols')
+
 dsp_symbols = dsp_elf.symbols()
 run(tool('objcopy'), '-O', 'binary', '--only-section=.code', out/'dsp.elf', out/'dsp-code.bin')
 run(tool('objcopy'), '-O', 'binary', '--only-section=.data', out/'dsp.elf', out/'dsp-data.bin')
@@ -103,6 +117,8 @@ run(sys.executable, ROOT / 'tools/check_app_exports.py', '--firmware', args.firm
     '--imports', exports.with_suffix('.o'), '--app', out / 'dmr.elf', '--image', candidate,
     '--validator', args.validator, '--nm', tool('nm'), '--archive', args.firmware.parent / 'lacon/liblacon.a',
     '--archive', args.firmware.parent / 'lacon/liblacon_extra.a')
+
 candidate.replace(out.parent / 'dmr_voice.app')
+
 run(tool('size'), '-A', out / 'dmr.elf')
 print(f'{out.parent / "dmr_voice.app"}: {(out.parent / "dmr_voice.app").stat().st_size} bytes, expected result 0')

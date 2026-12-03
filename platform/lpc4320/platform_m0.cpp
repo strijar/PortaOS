@@ -41,6 +41,7 @@ bool platform_init() noexcept {
     const auto &link = core_link();
 
     // M4 completed the RAM probe, core/SPIFI clock transition and TIMER0 setup.
+
     if (((reg(0xe000ed00) >> 4) & 0xfff) != 0xc20 || link.magic != CoreReady ||
         ((link.m4_cpu >> 4) & 0xfff) != 0xc24 || link.mhz != core_mhz ||
         reg(0x40050044) != 0x04091880 ||
@@ -67,6 +68,7 @@ bool cycle_counter_start() noexcept {
     const uint32_t before = cycle_count();
 
     // Do not wait on a possibly stopped timer to validate the timer itself.
+
     for (unsigned i = 0; i < 100; ++i)
         asm volatile("nop");
 
@@ -186,6 +188,7 @@ bool dsp_status(DspStatus *status) noexcept {
 
     // M4 publishes checksum before frames; completed self-test then holds both
     // fixed until Stop. Retrying avoids a frame change during the snapshot.
+
     do {
         before = link.frames;
         asm volatile("dmb" ::: "memory");

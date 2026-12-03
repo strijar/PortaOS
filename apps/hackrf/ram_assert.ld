@@ -1,6 +1,7 @@
 /* Additional bounds for the pinned upstream RAM linker script.
  * This script adds assertions only: the upstream layout and startup remain intact.
  */
+
 ASSERT(ADDR(.text) == 0, "HackRF must use the M4 shadow alias")
 ASSERT(LOADADDR(.m0_text) + SIZEOF(.m0_text) <= 0x10000, "HackRF code overlaps USB bulk buffer")
 ASSERT(_data == 0x10080000 && _ebss <= 0x10086000, "HackRF data overlaps reserved stack")

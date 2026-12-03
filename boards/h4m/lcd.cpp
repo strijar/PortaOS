@@ -15,6 +15,7 @@
  * GNU General Public License for more details.
  * See licenses/GPL-2.0.txt for the license text.
  */
+
 #include "lcd.hpp"
 #include "platform/lpc4320/platform.hpp"
 #include "platform/lpc4320/interrupts.hpp"
@@ -36,6 +37,7 @@ void pin(unsigned port, unsigned bit, bool high) noexcept {
 
 void scu(unsigned group, unsigned pin_number, unsigned mode) noexcept {
     // No pull-up/down, input buffer enabled; Mayhem portapack pin setup.
+
     reg(0x40086000 + group * 0x80 + pin_number * 4) = mode | 0x50;
 }
 
@@ -117,6 +119,7 @@ uint32_t status() noexcept {
 
 // Mayhem lcd_write_data: latch high byte, then pass through low byte.
 // Preserve the tested 12 MHz NOP delays when using 96 MHz: >=83/250 ns.
+
 inline __attribute__((always_inline)) void write_pixel(uint16_t value) noexcept {
     InterruptGuard guard;
 
@@ -147,6 +150,7 @@ void pixels(const uint8_t *rgb565, size_t count) noexcept {
 bool init() noexcept {
     // This target is only for the owner's pre-r6 HackRF One, not r9/PRALINE.
     // RF analog power OFF (active low VAA_EN on P5_0/GPIO2[9]).
+
     pin(2, 9, true);
     reg(gpio + 0x2008) |= 1u << 9;
     scu(5, 0, 0);
@@ -163,7 +167,9 @@ bool init() noexcept {
     scu(2, 0, 4);
     scu(2, 1, 4);
     scu(2, 4, 4);
+
     // Match Mayhem: disable the input glitch filter on LCD_RDX.
+
     reg(0x40086110) |= 1u << 7;
     scu(2, 9, 0);
     scu(2, 13, 0);
@@ -172,6 +178,7 @@ bool init() noexcept {
         scu(7, bit, 0);
 
     // Keep SYSOFF=0 throughout. Existing PortaPack CPLD firmware is required.
+
     control = 0x02;
     write_control();
     delay_ms(1);
@@ -251,6 +258,7 @@ uint8_t read_controls() noexcept {
 
     // Mayhem IO::io_update: STB low selects switches; rising STB at ADDR=0
     // writes touch control. Zero keeps all four touch electrodes high-Z.
+
     pin(5, 0, false);
     direction(true);
     pin(5, 1, false);

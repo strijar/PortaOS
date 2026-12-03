@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  *
- * This file is part of PortaPack.
+ * This file is part of PortaOS.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -29,6 +29,7 @@ static size_t payload_bit(size_t index) {
 int dmr_voice_burst_extract(
     const dmr_burst_t* burst,
     uint8_t frames[DMR_VOICE_FRAME_COUNT * DMR_VOICE_FRAME_BYTES]) {
+
     if (!burst || !frames)
         return 0;
 
@@ -44,5 +45,6 @@ int dmr_voice_burst_extract(
                (i % DMR_VOICE_FRAME_BITS) / 8u] |=
             (uint8_t)(bit << (7u - (i % 8u)));
     }
+
     return 1;
 }

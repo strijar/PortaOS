@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  *
- * This file is part of PortaPack.
+ * This file is part of PortaOS.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -78,10 +78,13 @@ struct dmr_phy_rx {
 static uint8_t slice_dibit(float soft_level) {
     if (soft_level > 2.0f)
         return 1u; /* 01 -> +3 */
+
     if (soft_level > 0.0f)
         return 0u; /* 00 -> +1 */
+
     if (soft_level > -2.0f)
         return 2u; /* 10 -> -1 */
+
     return 3u;     /* 11 -> -3 */
 }
 
@@ -99,6 +102,7 @@ static float ring_sample_at_offset(const dmr_phy_rx_t* rx,
                               : index + 1u;
     const float first = rx->sample_ring[index];
     const float second = rx->sample_ring[next];
+
     return first + fraction * (second - first);
 }
 
@@ -132,8 +136,10 @@ static void refine_sync_timing(dmr_phy_rx_t* rx,
 
 static void accept_sync(void* context, const dmr_sync_event_t* event) {
     dmr_phy_rx_t* rx = context;
+
     const uint64_t history =
         DMR_SYNC_FIRST_DIBIT * DMR_SYNC_SAMPLES_PER_SYMBOL;
+
     if (event->first_symbol_sample < history)
         return;
 
@@ -143,8 +149,10 @@ static void accept_sync(void* context, const dmr_sync_event_t* event) {
 
         rx->pending[i].active = true;
         rx->pending[i].sync = *event;
+
         refine_sync_timing(rx, &rx->pending[i].sync,
                            &rx->pending[i].timing_offset_samples);
+
         rx->pending[i].burst_first_sample =
             event->first_symbol_sample - history;
         rx->pending[i].burst_last_sample =
@@ -160,6 +168,7 @@ static void accept_sync(void* context, const dmr_sync_event_t* event) {
                     rx->pending[i].burst_first_sample + DMR_TIMESLOT_SAMPLES;
                 rx->tracker.next_timeslot = 2u;
             }
+
             const uint64_t delta = rx->pending[i].burst_first_sample -
                                    rx->tracker.anchor_first_sample;
             rx->pending[i].timeslot =
@@ -172,10 +181,13 @@ static void accept_sync(void* context, const dmr_sync_event_t* event) {
 static float nearest_level(float value) {
     if (value > 2.0f)
         return 3.0f;
+
     if (value > 0.0f)
         return 1.0f;
+
     if (value > -2.0f)
         return -1.0f;
+
     return -3.0f;
 }
 
@@ -252,6 +264,7 @@ static void refine_burst_drift(dmr_phy_rx_t* rx,
         best_drift = 0.0f;
         best_fit = zero_fit;
     }
+
     candidate->timing_drift_per_symbol = best_drift;
     candidate->sync.fit = best_fit;
 }
@@ -259,6 +272,7 @@ static void refine_burst_drift(dmr_phy_rx_t* rx,
 static void emit_ready_bursts(dmr_phy_rx_t* rx, uint64_t current_sample) {
     for (size_t pending = 0; pending < DMR_RX_PENDING_CAPACITY; ++pending) {
         dmr_pending_burst_t* candidate = &rx->pending[pending];
+
         if (!candidate->active || current_sample < candidate->burst_last_sample)
             continue;
 
@@ -325,6 +339,7 @@ static bool pending_at(const dmr_phy_rx_t* rx, uint64_t first_sample) {
             rx->pending[i].burst_first_sample == first_sample)
             return true;
     }
+
     return false;
 }
 
@@ -385,6 +400,7 @@ static void emit_tracked_bursts(dmr_phy_rx_t* rx, uint64_t current_sample) {
 }
 
 /* PortaOS replaces ChibiOS allocation with caller-owned storage. */
+
 _Static_assert(_Alignof(dmr_phy_rx_t) <= 8, "PHY storage alignment");
 
 size_t dmr_phy_rx_storage_size(void) {
@@ -448,6 +464,7 @@ void dmr_phy_rx_process(dmr_phy_rx_t* rx,
             /* A missing IQ sample is a stream discontinuity, not merely a
              * discriminator input that produced no output. Flush FIR, sync,
              * and pending-burst history so no burst can bridge the gap. */
+
             dmr_phy_rx_reset(rx);
             continue;
         }
@@ -455,10 +472,12 @@ void dmr_phy_rx_process(dmr_phy_rx_t* rx,
         float frequency_hz = 0.0f;
         const size_t produced = dmr_discriminator_process(
             &rx->discriminator, &samples[i], 1, &frequency_hz);
+
         // Quantized IQ can be exactly zero during the other TDMA slot.
         // The discriminator cannot measure its phase, but time still passes:
         // feed neutral frequency instead of resetting the slot tracker or
         // shortening the stream. Only the initial phase reference is skipped.
+
         if (produced == 0 && rx->next_filtered_sample == 0 &&
             (in_phase != 0.0f || quadrature != 0.0f))
             continue;

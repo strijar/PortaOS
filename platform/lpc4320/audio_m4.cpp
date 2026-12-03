@@ -4,6 +4,7 @@
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  * GPL-2.0-or-later; see licenses/GPL-2.0.txt.
  */
+
 #include "audio_m4.hpp"
 #include "platform.hpp"
 #include "core_link.hpp"
@@ -16,6 +17,7 @@ namespace portaos {
 namespace {
 
 constexpr uintptr_t dma_base = 0x40002000, channel = dma_base + 0x140, i2s = 0x400a2000;
+
 // QEMU's MPS2 board has no LPC4320 SRAM1 at 0x10080000. The peripheral
 // oracle uses a separate writable MPS2 RAM window for actual buffer checks.
 
@@ -137,6 +139,7 @@ struct Queue {
 
         // Capture at the rejecting branch, before halt/cleanup. Tag distinguishes
         // this layout from RX/fatal snapshots in the same mailbox words.
+
         audio[0] = reg(channel);
         audio[1] = reg(channel + 8);
         audio[2] = reg(channel + 12);
@@ -165,8 +168,8 @@ struct Queue {
 
         // The released buffer is not linked from the tail yet. A slow callback
         // can only let DMA reach guard silence, never partially produced PCM.
-        const int count = fill(cookie, buffers + free * AudioStrideWords, AudioBlockWords);
 
+        const int count = fill(cookie, buffers + free * AudioStrideWords, AudioBlockWords);
         const int action = service_once();
 
         if (action)
@@ -187,15 +190,18 @@ struct Queue {
                               i2s + 8,
                               pointer(3),
                               transfer_control | uint32_t(count) };
+
         asm volatile("dsb" ::: "memory");
         descriptors[tail].next = pointer(free);
         asm volatile("dsb" ::: "memory");
         tail = free;
+
         return 0;
     }
 } queue;
 
 // Two 32-word stereo DMA buffers; the application supplies a mono/8 kHz ring.
+
 struct RxAudio {
     static constexpr unsigned Words = 32;
     Descriptor                descriptors[2];
@@ -224,6 +230,7 @@ struct RxAudio {
     void clear() noexcept {
         // Caller masks IRQs. DMA remains live and may read aligned zero words,
         // exactly as Mayhem reset_audio(); no descriptor or app RAM is released.
+
         pcm.clear();
 
         for (auto &buffer : samples)
@@ -252,11 +259,13 @@ struct RxAudio {
 
         // IRQ may consume published samples during decode, but cannot see
         // this frame until commit. RX service rejects stale generations first.
+
         const int      count = fill(queue.cookie, output, AudioPcmFrame);
         InterruptGuard guard;
 
         // The RX owner may reset during fill. Check epoch and publish while
         // serialized against RX; no decoder or IQ work is called under this lock.
+
         const int action = queue.service_once();
 
         if (action)
@@ -313,6 +322,7 @@ static int32_t play(const uint32_t *samples, uint32_t count, Queue *stream, bool
     reg(0x4004311c) = (reg(0x4004311c) & ~(3u << 20)) | (1u << 20);
     reg(dma_base + 8) = 4;
     reg(dma_base + 0x10) = 4;
+
     if (receive)
         rx_audio.prepare();
 
@@ -322,6 +332,7 @@ static int32_t play(const uint32_t *samples, uint32_t count, Queue *stream, bool
                                                                        : 0;
     // Burst encoding 1 means four words. TX depth 4 in an eight-word FIFO
     // guarantees room for four writes per request; encoding 4 means 32.
+
     reg(channel + 12) = (receive ? RxAudio::Words : count) | transfer_control;
     reg(channel + 16) = (10u << 1) | (10u << 6) | (1u << 11) | (receive ? (1u << 14) | (1u << 15) : 0);
     reg(i2s) = 0x83d9;
@@ -330,14 +341,17 @@ static int32_t play(const uint32_t *samples, uint32_t count, Queue *stream, bool
 
     // Poll each 10 ms stream slot every 1 ms, including without a service.
     // One-shot keeps 10 ms wakes. Callback work must be bounded; no app ISR.
+
     reg(0xe000ed04) = 1u << 25;
     reg(0xe000e014) = (stream ? 200000 : 2000000) - 1;
     reg(0xe000e018) = 0;
     reg(0xe000e010) = 7;
+
     asm volatile("dsb" ::: "memory");
     // STOP disables FIFO accesses. Start I2S before DMA can issue a write.
     reg(i2s) = 0x3c1; // Run, unmute; M0 still controls codec volume.
     asm volatile("dsb" ::: "memory");
+
     if (receive) {
         rx_audio.last_irq = ticks();
         rx_audio.enabled = true;
@@ -374,6 +388,7 @@ static int32_t play(const uint32_t *samples, uint32_t count, Queue *stream, bool
 
             // Circular DMA may revisit the same source address between polls.
             // Its completed-block counter proves progress without that alias.
+
             const uint32_t progress = receive ? core_link().audio_metrics[0] : reg(channel);
 
             if (progress != previous_progress) {
@@ -389,11 +404,13 @@ static int32_t play(const uint32_t *samples, uint32_t count, Queue *stream, bool
 
         // Foreground services PCM while PendSV owns RX. Polling is the
         // bare-metal adapter for Mayhem's event loop; IRQs remain enabled.
+
         if (receive)
             continue;
 
         // Check Stop with IRQs masked: IRQ1 cannot be consumed between the
         // mailbox check and WFI. SysTick remains a periodic bounded wake.
+
         InterruptGuard guard;
 
         reg(0xe000ed04) = 1u << 25;
@@ -419,6 +436,7 @@ static int32_t play(const uint32_t *samples, uint32_t count, Queue *stream, bool
     }
 
     // Let up to eight queued stereo samples leave the FIFO before muting.
+
     const uint32_t drain = ticks();
 
     while (!result && ((reg(i2s + 0x10) >> 16) & 15))
@@ -428,6 +446,7 @@ static int32_t play(const uint32_t *samples, uint32_t count, Queue *stream, bool
         }
 
     // Flush/cancel/error must not play the remaining FIFO while DMA halts.
+
     if (result) {
         reg(i2s) |= 1u << 15; // DAO.MUTE; FIFO access remains enabled for quiesce.
         asm volatile("dsb" ::: "memory");
@@ -463,9 +482,12 @@ static int32_t play(const uint32_t *samples, uint32_t count, Queue *stream, bool
     reg(dma_base + 8) = 4;
     reg(dma_base + 0x10) = 4;
     asm volatile("dsb" ::: "memory");
+
     // Preserve RX mux changes made by the service callback while playing.
+
     reg(0x4004311c) = (reg(0x4004311c) & ~mux_mask) | previous_mux;
     owned = false;
+
     return result;
 }
 
@@ -519,6 +541,7 @@ int32_t audio_pcm_rx(int16_t *samples, AudioPcmFill fill, void *cookie, AudioSer
 
     // Start DMA with silence. PCM playback begins only when 640 real samples
     // have been published; empty AMBE input never fills the ring with zeros.
+
     const int32_t result = play(reinterpret_cast<uint32_t *>(samples), AudioPcmSamples / 2, &queue, true);
 
     if (!owned) {
@@ -573,6 +596,7 @@ __attribute__((section(".rx_copy"), noinline)) void audio_dma_irq() noexcept {
 
         // As in Mayhem, next LLI identifies the completed ping-pong buffer.
         // A whole two-buffer lap is ambiguous: mute instead of replaying PCM.
+
         if ((next != base && next != base + sizeof(Descriptor)) ||
             now - rx_audio.last_irq >= 2u * RxAudio::Words * (200000000u / 24000u)) {
             rx_audio.error = -8;

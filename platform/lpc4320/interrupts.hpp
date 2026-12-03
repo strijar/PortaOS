@@ -5,6 +5,7 @@
 namespace portaos {
 
 // Save/restore permits use inside SysTick and nested bus transactions.
+
 class InterruptGuard {
   public:
     InterruptGuard() noexcept {

@@ -3,6 +3,7 @@
  * M4 owns ETB upper 8 KiB. SRAM0/SRAM1 are unavailable to M0 allocations. */
 
 ENTRY(Reset_Handler)
+
 __shadow_base = 0x14004000;
 __vector_base = 0x14004000;
 /* ROM vector keeps a known SRAM1 stack until the AHB test succeeds. */
@@ -20,6 +21,7 @@ SECTIONS {
     .text : { *(.text*) *(.rodata*) . = ALIGN(4); } > IMAGE
     .build_id : { __kernel_build_id = . + 16; KEEP(*(.note.gnu.build-id)) } > IMAGE
     .ARM.extab : { *(.ARM.extab*) } > IMAGE
+
     .ARM.exidx : {
         __exidx_start = .; *(.ARM.exidx*) __exidx_end = .;
     } > IMAGE
@@ -46,6 +48,7 @@ SECTIONS {
 
     __data_load = LOADADDR(.data);
     __image_end = LOADADDR(.data) + SIZEOF(.data);
+
     .bss (NOLOAD) : ALIGN(8) {
         __bss_start = .; *(.bss*) *(COMMON) . = ALIGN(8); __bss_end = .;
     } > RAM

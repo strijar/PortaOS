@@ -9,6 +9,7 @@
  * PortaOS: bounded polling, IRC clock, single-sector PIO read, no RTOS/DMA.
  * Register offsets/PIO: NXP UM10503 chapter 21, tables 354, 373.
  */
+
 #include "sd.hpp"
 #include "platform/lpc4320/platform.hpp"
 
@@ -30,6 +31,7 @@ volatile uint32_t &io(uint32_t offset) noexcept {
 bool fail(Error error, uint32_t detail) noexcept {
     state.error = error;
     state.detail = detail;
+
     return false;
 }
 
@@ -79,6 +81,7 @@ bool r1(uint32_t cmd, uint32_t argument, uint32_t flags = 0) noexcept {
 
     if (io(0x30) & 0xfdffe008u)
         return fail(Error::Response, io(0x30));
+
     return true;
 }
 
@@ -128,7 +131,6 @@ bool init() noexcept {
 
     if (!clear(0, 7) || !clear(0x80, 1))
         return false;
-
 
     io(0) = 0; // PIO, interrupt and DMA enable bits clear.
     io(0x24) = 0;

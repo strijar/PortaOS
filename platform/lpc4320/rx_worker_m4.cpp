@@ -36,7 +36,9 @@ bool rx_set_worker(RxWorker next, void *context) noexcept {
         return false;
 
     previous_priority = reg(0xe000ed20) & (0xffu << 16);
+
     // DMA IRQ 0x40 preempts RX 0x80; IRQ1/SysTick have lower urgency.
+
     reg(0xe000ed20) = (reg(0xe000ed20) & ~(0xffu << 16)) | (0x80u << 16);
     cookie = context;
     worker = next;
@@ -65,6 +67,7 @@ void rx_worker_clear() noexcept {
 void rx_worker_run() noexcept {
     // A single core cannot execute Thread Stop while this handler is active.
     // IRQ2 may pend another pass, but PendSV cannot reenter itself.
+
     if (worker)
         worker(cookie);
 }

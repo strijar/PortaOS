@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  *
- * This file is part of PortaPack.
+ * This file is part of PortaOS.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -31,10 +31,12 @@ bool dmr_matched_filter_init_with_delay(dmr_matched_filter_t* filter,
                                         unsigned int delay_symbols) {
     if (delay_symbols < 3 || delay_symbols > 5)
         return false;
+
     filter->taps = delay_symbols == 3 ? rrc_3 : delay_symbols == 4 ? rrc_4
                                                                    : rrc_5;
     filter->count = 8 * delay_symbols + 1;
     dmr_matched_filter_reset(filter);
+
     return true;
 }
 
@@ -53,13 +55,18 @@ void dmr_matched_filter_process(dmr_matched_filter_t* filter,
                                 float* output) {
     for (size_t i = 0; i < count; ++i) {
         unsigned int index = filter->head;
+
         filter->history[index] = input[i];
+
         float sum = 0;
+
         for (unsigned int t = 0; t < filter->count; ++t) {
             sum += filter->taps[t] * filter->history[index];
             index = index == 0 ? filter->count - 1 : index - 1;
         }
+
         output[i] = sum;
+
         if (++filter->head == filter->count)
             filter->head = 0;
     }

@@ -3,6 +3,7 @@
  * Copyright (C) 2014 Jared Boone, ShareBrained Technology, Inc.
  * GPL-2.0-or-later; see licenses/GPL-2.0.txt.
  */
+
 #include "dma_m4.hpp"
 #include "platform.hpp"
 
@@ -28,6 +29,7 @@ bool channels_idle() noexcept {
 
 bool ready() noexcept {
     // Do not access controller registers if its branch clock was removed.
+
     return initialized && (reg(branch) & 1) && (reg(controller + 0x30) & 7) == 1;
 }
 
@@ -43,6 +45,7 @@ bool initialize() noexcept {
 
     // Refuse to reset an inherited live transfer, including a halted channel
     // whose ENABLE bit has cleared but ACTIVE has not drained yet.
+
     if (!channels_idle())
         return false;
 

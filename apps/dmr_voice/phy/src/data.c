@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  *
- * This file is part of PortaPack.
+ * This file is part of PortaOS.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -43,6 +43,7 @@ static uint32_t slot_codeword(unsigned int value) {
     for (unsigned int i = 0; i < 8u; ++i)
         if ((value >> (7u - i)) & 1u)
             word ^= rows[i];
+
     return word;
 }
 
@@ -125,6 +126,7 @@ static uint8_t gf_multiply(uint8_t a, uint8_t b) {
 
         b >>= 1;
     }
+
     return result;
 }
 

@@ -53,9 +53,11 @@ void Decoder::sample(uint8_t raw) noexcept {
 
     if (changed == 3) {
         // Both bits changed: missed/invalid transition; discard partial turn.
+
         quarters_ = 0;
     } else if (changed != 0) {
         // Gray cycle 00 -> 01 -> 11 -> 10 -> 00, Mayhem's normal direction.
+
         const bool forward = (phase & 1) != ((phase_ >> 1) & 1);
 
         quarters_ += forward ? 1 : -1;

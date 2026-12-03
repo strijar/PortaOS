@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  *
- * This file is part of PortaPack.
+ * This file is part of PortaOS.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -40,19 +40,26 @@ typedef void (*dmr_phy_rx_burst_cb)(void* context,
 typedef struct {
     dmr_phy_rx_burst_cb burst_callback;
     void* callback_context;
+
     /* Signed normalized correlation in [0, 1]. Zero selects the default. */
+
     float sync_threshold;
+
     /* RRC group delay in symbols. 3/4/5 select 25/33/41 taps; zero selects
      * the default of 4. Other values are currently rejected by create(). */
+
     unsigned int matched_filter_delay_symbols;
+
     /* After a sync-bearing burst, extract good-quality normal bursts every
      * 30 ms and label the two relative TDMA phases as timeslots 1 and 2. */
+
     int track_timeslots;
 } dmr_phy_rx_config_t;
 
 /* PortaOS: caller-owned storage, aligned to 8 bytes; no heap or RTOS.
  * Storage remains owned by the caller and must outlive process/reset calls.
  * Returns NULL for insufficient/misaligned storage or invalid configuration. */
+
 size_t dmr_phy_rx_storage_size(void);
 dmr_phy_rx_t* dmr_phy_rx_init(void* storage, size_t size,
                              const dmr_phy_rx_config_t* config);

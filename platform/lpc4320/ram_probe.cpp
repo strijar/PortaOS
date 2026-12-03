@@ -15,6 +15,7 @@ extern "C" bool portaos_ram_probe(portaos::RamProbe *result) noexcept {
 
     // Local reference: libopencm3 lpc43xx/ccu.h and creg.h; UM10503
     // memory map and ETBCFG. Entire AHB range is unused at this startup point.
+
     reg(0x40051400) |= 1; // CLK_M4_BUS.RUN
     reg(0x40051538) |= 1; // CLK_M4_CREG.RUN
     asm volatile("dsb\n isb" ::: "memory");
@@ -39,6 +40,7 @@ extern "C" bool portaos_ram_probe(portaos::RamProbe *result) noexcept {
 
     // Fill the whole range before verifying, detecting aliasing across banks
     // as well as read/write mismatches. Two complementary address patterns.
+
     for (uint32_t pattern : { 0x55aa55aau, 0xaa55aa55u }) {
         for (uintptr_t address = begin; address < end; address += 4)
             reg(address) = uint32_t(address) ^ pattern;

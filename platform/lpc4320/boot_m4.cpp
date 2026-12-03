@@ -4,6 +4,7 @@
  * GPL version 2 or (at your option) any later version, WITHOUT ANY WARRANTY.
  * See licenses/GPL-2.0.txt. Register addresses: local libopencm3 LPC43xx headers.
  */
+
 #include "platform.hpp"
 #include "core_link.hpp"
 #include "audio_m4.hpp"
@@ -58,6 +59,7 @@ bool state(uint32_t expected) {
 bool send(uint8_t byte, uint32_t expected) {
     reg(i2c + 8) = byte;
     reg(i2c + 0x18) = 8;
+
     return state(expected);
 }
 
@@ -68,6 +70,7 @@ bool start(uint8_t address, bool repeated = false) {
         return false;
 
     reg(i2c + 0x18) = 32;
+
     return send(address, (address & 1) ? 0x40 : 0x18);
 }
 
@@ -114,6 +117,7 @@ bool checked(uint8_t address, uint8_t value) {
 
 bool clock_source() {
     // GPIO3[6:7]: core 1V8 enable and VREGMODE. RF VAA stays disabled.
+
     reg(0x40051410) |= 1;
     reg(0x40051530) |= 1;
     reg(0x400f6208) = 1u << 9;
@@ -161,6 +165,7 @@ bool clock_source() {
             return false;
 
     // Clear inherited spread spectrum and CLK7 disable state. Other outputs off.
+
     for (uint8_t r = 149; r <= 161; ++r)
         if (!checked(r, 0))
             return false;
@@ -259,11 +264,13 @@ void payload_publish_signalling(const portaos::RxSignalling *value) {
 }
 
 // Called on a known emergency stack. Never resume or acknowledge park.
+
 extern "C" [[noreturn]] void portaos_m4_fault(uint32_t frame, uint32_t exception_return, uint32_t exception) noexcept {
     using namespace portaos;
 
     // Before the RAM probe, MSP is in SRAM1 and the mailbox is not validated.
     // Payload PSP or resident ETB MSP establishes that runtime has been reached.
+
     const bool resident_frame = frame >= 0x2000e100 && frame <= 0x20010000;
     const bool payload_frame = (exception_return & 4) && frame >= 0x10088000 && frame <= 0x1008a000;
 
@@ -277,6 +284,7 @@ extern "C" [[noreturn]] void portaos_m4_fault(uint32_t frame, uint32_t exception
             uint32_t       pc = 0, lr = 0, interrupted = 0;
 
             // Stacking/unstacking/lazy-FP faults make the frame untrustworthy.
+
             if (!(cfsr & 0x3838) && !(core_frame & 3) && core_frame <= end - 32) {
                 const auto *saved = reinterpret_cast<const volatile uint32_t *>(core_frame);
 
@@ -343,6 +351,7 @@ extern "C" [[noreturn]] void runtime_start() {
 
     // M0 TXEV is M4 external IRQ1. Enabled but masked with PRIMASK:
     // Idle WFI wakes on pending state; dsp_call enables IRQs for the payload.
+
     reg(0xe000e180) = 0xffffffff;
     reg(0xe000e184) = 0xffffffff;
     reg(0xe000e280) = 0xffffffff;
@@ -378,6 +387,7 @@ extern "C" [[noreturn]] void runtime_start() {
                 const uint32_t mode = link.mode;
 
                 // Independently bound dispatch even if mailbox metadata is bad.
+
                 if (mode > 1 || !(entry & 1) || entry < 0x10000001 || entry >= 0x10018000 ||
                     (bottom & 7) || (top & 7) || bottom < 0x10080000 ||
                     top > 0x1008a000 || top <= bottom || top - bottom < 2048 || !generation) {
@@ -391,6 +401,7 @@ extern "C" [[noreturn]] void runtime_start() {
 
                 // Consume Start's latched IRQ before ACK permits M0 to send Stop.
                 // Payload WFI must sleep until a new TXEV, not spin on Start.
+
                 reg(0x40043400) = 0;
                 reg(0xe000e280) = 2;
                 asm volatile("dsb" ::: "memory");
@@ -419,6 +430,7 @@ extern "C" [[noreturn]] void runtime_start() {
                 const int32_t result = dsp_call(entry, top, &context);
 
                 // Every DMA channel must be quiescent before app RAM can be reused.
+
                 if (!rx_worker_idle() || !audio_idle() || !rx_dma_idle() || !sgpio_idle() || !dma::idle() || (reg(0xe000e010) & 1) || reg(0xe000e100) != 2 || reg(0xe000e104) != 0 ||
                     reg(0xe000ed08) != 0x14000000)
                     halt(0xe031);

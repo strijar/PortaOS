@@ -3,6 +3,7 @@
  * MSP occupy ETB upper 8 KiB, excluding the 256-byte core mailbox. */
 
 ENTRY(Reset_Handler)
+
 __shadow_base = 0x14000000;
 __vector_base = 0x14000000;
 /* ROM vector keeps a known SRAM1 stack until the AHB test succeeds. */
@@ -20,6 +21,7 @@ SECTIONS {
     .text : { *(.text*) *(.rodata*) . = ALIGN(4); } > IMAGE
     .build_id : { __kernel_build_id = . + 16; KEEP(*(.note.gnu.build-id)) } > IMAGE
     .ARM.extab : { *(.ARM.extab*) } > IMAGE
+
     .ARM.exidx : {
         __exidx_start = .; *(.ARM.exidx*) __exidx_end = .;
     } > IMAGE
@@ -46,11 +48,15 @@ SECTIONS {
 
     __data_load = LOADADDR(.data);
     __image_end = LOADADDR(.rx_copy) + SIZEOF(.rx_copy);
+
     /* Resident RX copy and audio IRQ code; startup copies this whole range. */
+
     .rx_copy : ALIGN(4) {
         __rx_copy_start = .; *(.rx_copy) . = ALIGN(4); __rx_copy_end = .;
     } > RAM AT > IMAGE
+
     __rx_copy_load = LOADADDR(.rx_copy);
+
     .bss (NOLOAD) : ALIGN(8) {
         __bss_start = .; *(.bss*) *(COMMON) . = ALIGN(8); __bss_end = .;
     } > RAM

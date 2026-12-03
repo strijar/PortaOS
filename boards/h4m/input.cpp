@@ -1,22 +1,7 @@
-/*
-    ChibiOS/RT - Copyright (C) 2006-2013 Giovanni Di Sirio
-                 Copyright (C) 2014 Jared Boone, ShareBrained Technology
-
-    Licensed under the Apache License, Version 2.0 (the "License");
-    you may not use this file except in compliance with the License.
-    You may obtain a copy of the License at
-
-        http://www.apache.org/licenses/LICENSE-2.0
-
-    Unless required by applicable law or agreed to in writing, software
-    distributed under the License is distributed on an "AS IS" BASIS,
-    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-    See the License for the specific language governing permissions and
-    limitations under the License.
-*/
 // RIT setup adapted for bare-metal 1 kHz input polling from Mayhem
 // LPC43xx_M0/hal_lld.c, fd78b3b159f108d866931038dfdb2c6832ea447f.
 // Local license copy: licenses/Apache-2.0.txt.
+
 #include "controls.hpp"
 #include "lcd.hpp"
 #include "platform/lpc4320/interrupts.hpp"
@@ -30,6 +15,7 @@ portaos::controls::Decoder decoder;
 
 extern "C" void RITIMER_IRQHandler() {
     // M0 IRQ11 is shared with WWDT. Only a RIT match represents an input tick.
+
     if (!(portaos::reg(0x400c0008) & 1))
         return;
 
@@ -51,6 +37,7 @@ void start() noexcept {
 
     // LPC43xx M0 has no SysTick: use RIT, as Mayhem's M0 HAL does.
     // CCU1 CLK_M4_RITIMER is a shared branch of the 200 MHz core clock.
+
     reg(0x40051600) = 3; // RUN | AUTO.
 
     const uint32_t begin = cycle_count();

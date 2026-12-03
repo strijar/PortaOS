@@ -6,12 +6,14 @@ extern "C" int32_t portaos_app_call(uint32_t, uint32_t, const portaos::DspContex
 
 // This notification handler never invokes application pointers. M0 TXEV is
 // external IRQ1; acknowledge its latch (Mayhem LPC43xx CREG M0APPTXEVENT).
+
 extern "C" void M0APP_IRQHandler() noexcept {
     portaos::reg(0x40043400) = 0;
     asm volatile("dsb" ::: "memory");
 }
 
 // During audio polling, also wake RX so a stalled source cannot hide forever.
+
 extern "C" void SysTick_Handler() noexcept {
     portaos::rx_worker_notify();
 }

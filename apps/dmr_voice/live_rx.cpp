@@ -1,3 +1,24 @@
+/*
+ * Copyright (C) 2026 Belousov Oleg aka R1CBU
+ *
+ * This file is part of PortaOS.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2, or (at your option)
+ * any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; see the file COPYING.  If not, write to
+ * the Free Software Foundation, Inc., 51 Franklin Street,
+ * Boston, MA 02110-1301, USA.
+ */
+
 #include "live_rx.hpp"
 #include "pipeline.hpp"
 #include "platform/lpc4320/interrupts.hpp"
@@ -28,6 +49,7 @@ void receive(void *cookie) noexcept {
 
     // Mayhem RX thread: drain available snapshots, then yield until notified.
     // PendSV is the sole RX owner; DMA IRQ may preempt it.
+
     for (;;) {
         if (rx.context->stop_requested())
             return;
@@ -64,6 +86,7 @@ void receive(void *cookie) noexcept {
 
             // Publish call edges/identity promptly, as Mayhem does for activity.
             // M0 decides which labels to redraw; counters alone never redraw.
+
             const RxSignalling signalling = rx.pipeline->signalling();
             const bool         changed = ((signalling.flags ^ rx.reported.flags) & (RxCallActive | 4u)) ||
                                  signalling.color_code != rx.reported.color_code ||
@@ -122,6 +145,7 @@ int32_t speech(void *cookie, int16_t *output, uint32_t capacity) noexcept {
 
     // Resident calls service again before publishing: a changed generation
     // flushes both PCM and interpolation state, including in-flight decoding.
+
     if (!valid || epoch != rx.epoch || rx.pipeline->generation() != rx.epoch)
         return 0;
 
@@ -177,6 +201,7 @@ int32_t live_rx(const DspContext *context, int16_t *audio) noexcept {
 
     // Stop detaches the worker/cookie before this stack frame goes away,
     // even if DMA quiesce fails and resident ownership must be retained.
+
     if (context->rx_stop())
         return -60;
 

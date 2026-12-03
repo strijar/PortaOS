@@ -7,6 +7,7 @@ namespace portaos {
 
 // One outstanding command; stop_generation remains writable while M4 runs an
 // app. M4 publishes parked only after the PSP bridge returns to resident Flash.
+
 struct CoreLink {
     uint32_t     magic, m4_cpu, mhz, request, token, response, result;
     uint32_t     command, generation, running, entry, stack_begin, stack_end;

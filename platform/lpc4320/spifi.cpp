@@ -16,10 +16,12 @@
  * PortaOS changes: standalone SRAM routine, direct volatile MMIO, readback.
  * No SPIFI reset, command-mode transition, Flash erase or program operation.
  */
+
 #include <cstdint>
 
 // Called with IRQs disabled, after startup copies .ramfunc. This routine and
 // its literal pool must stay in SRAM: do not call Flash-resident helpers here.
+
 extern "C" __attribute__((section(".ramfunc"), noinline)) bool portaos_spifi_fast() noexcept {
     auto *const        scu = reinterpret_cast<volatile uint32_t *>(0x40086180);
     auto              &control = *reinterpret_cast<volatile uint32_t *>(0x40003000);
@@ -30,14 +32,17 @@ extern "C" __attribute__((section(".ramfunc"), noinline)) bool portaos_spifi_fas
     asm volatile("dsb\n isb" ::: "memory");
 
     // SCU P3_3..P3_8: function 3, no pulls, fast slew, input and feedback enabled.
+
     for (unsigned pin = 3; pin <= 8; ++pin)
         scu[pin] = 0xf3;
 
     // Long idle timeout, prefetch enabled, falling-edge sampling with feedback.
+
     control = control_value;
     asm volatile("dsb" ::: "memory");
 
     // PLL1 remains at 288 MHz; change only the SPIFI divider from /9 to /3.
+
     divider = divider_value;
     asm volatile("dsb\n isb" ::: "memory");
 

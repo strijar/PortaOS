@@ -4,6 +4,7 @@
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  * GPL-2.0-or-later; see licenses/GPL-2.0.txt.
  */
+
 #include "rx_dma_m4.hpp"
 #include "audio_m4.hpp"
 #include "rx_worker_m4.hpp"
@@ -30,11 +31,15 @@ constexpr uintptr_t memory_begin = 0x10080000;
 
 constexpr uintptr_t memory_end = memory_begin + 0x8000;
 constexpr uint32_t  ring_bytes = RxDmaBlockWords * 4 * 4;
+
 // Four blocks at 2457600 IQ8 pairs/s, 200 MHz. The observed active block
 // may already be near its end: after THREE block periods the same LLI can
 // reappear. Reject that service gap rather than guessing a full ring lap.
+
 constexpr uint32_t lap_ticks = 3u * (200000000u / 1200u);
+
 // Figure 12 of UM10503 connects SGPIO to DMA master 0 only.
+
 constexpr uint32_t control = 1024 | (2u << 18) | (2u << 21) | (1u << 25) | (1u << 27) | (1u << 31);
 constexpr uint32_t configuration = (2u << 11) | (1u << 14) | (1u << 15);
 
@@ -73,6 +78,7 @@ int active() noexcept {
 // Before enabling the RF stream, separate RAM/bus access from SGPIO requests.
 // Both finite transfers use the live RX masters and its destination bank.
 // Failure retains ownership; only rx_dma_stop may release this buffer.
+
 int32_t probe(uint32_t *buffer, bool from_sgpio) noexcept {
     uint32_t saved[4];
 
@@ -123,11 +129,14 @@ int32_t probe(uint32_t *buffer, bool from_sgpio) noexcept {
 
 void fail(int32_t error) noexcept {
     fault = error;
+
     // No wait in IRQ. Keep ownership until foreground stop proves quiescence.
+
     reg(channel + 16) = (reg(channel + 16) & ~((1u << 14) | (1u << 15))) | (1u << 18);
 }
 
 // Caller serializes against DMA IRQ. No PCM/decoder or application callback.
+
 void service() noexcept {
     if (!owned || fault)
         return;
@@ -144,6 +153,7 @@ void service() noexcept {
     } else if (complete) {
         // Clear first. A completion during accounting stays pending for the
         // next service; LLI still permits coalesced adjacent completions.
+
         reg(dma_base + 8) = 1;
 
         const int writing = active();
@@ -156,6 +166,7 @@ void service() noexcept {
 
             // Same index after clearing TC can be a new lap or an IRQ whose
             // LLI advance was already observed. Discard rather than guess.
+
             if (!advance)
                 fail(-3);
             else {
@@ -219,6 +230,7 @@ int32_t rx_dma_start(uint32_t *buffer) noexcept {
 
     // DMA IRQ2 is above default-priority SysTick/IRQ1 only after the latter
     // are assigned lower urgency at resident boot. No app ISR is installed.
+
     reg(0xe000e400) = (reg(0xe000e400) & ~(0xffu << 16)) | (0x40u << 16);
     reg(0xe000e100) = 4;
     asm volatile("dsb" ::: "memory");
@@ -343,6 +355,7 @@ int32_t rx_dma_stop() noexcept {
 
     // Preserve RX diagnostics for a fault/failed halt, but a successful RX
     // stop must not overwrite the audio error which triggered shutdown.
+
     const uint32_t snapshot[] = { reg(channel + 12), reg(channel + 4), reg(channel + 8), reg(channel + 16) };
     auto          &link = core_link();
 
@@ -358,6 +371,7 @@ int32_t rx_dma_stop() noexcept {
 
     // Like the audio stop path and Mayhem Channel::disable, clear ENABLE
     // even if HALT did not drain. Buffered RX samples are being discarded.
+
     reg(channel + 16) &= ~1u;
     asm volatile("dsb" ::: "memory");
 
@@ -385,6 +399,7 @@ int32_t rx_dma_stop() noexcept {
     asm volatile("dsb" ::: "memory");
     ring = nullptr;
     owned = false;
+
     return 0;
 }
 

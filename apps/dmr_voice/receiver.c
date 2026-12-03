@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  *
- * This file is part of PortaPack.
+ * This file is part of PortaOS.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -30,7 +30,9 @@ struct dmr_phy_rx* portaos_dmr_init(void* storage, size_t size,
         .burst_callback = callback, .callback_context = context, .track_timeslots = 1};
     return dmr_phy_rx_init(storage, size, &config);
 }
+
 void portaos_dmr_reset(struct dmr_phy_rx* rx) { dmr_phy_rx_reset(rx); }
+
 void portaos_dmr_sample(struct dmr_phy_rx* rx, int16_t i, int16_t q) {
     const float complex sample = (float)i + I * (float)q;
     dmr_phy_rx_process(rx, &sample, 1);

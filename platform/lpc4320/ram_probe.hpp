@@ -19,4 +19,5 @@ extern "C" RamProbe ram_probe;
 
 // The result must be in local SRAM when AHB is destructively tested.
 // May run before data/bss initialization: no global state or constructors.
+
 extern "C" bool portaos_ram_probe(portaos::RamProbe *result) noexcept;

@@ -9,6 +9,7 @@
  * without even the implied warranty of MERCHANTABILITY or FITNESS FOR
  * A PARTICULAR PURPOSE. See licenses/GPL-2.0.txt for the license text.
  */
+
 #include "platform.hpp"
 
 extern "C" {
@@ -36,6 +37,7 @@ bool platform_init() noexcept {
 #if PORTAOS_XIP
     // Validate the ROM clock tree first: changing PLL1 would stall XIP fetches.
     // Mayhem board.cpp __early_init: PLL1 IRC*24, IDIVC /3, IDIVB /9.
+
     static_assert(core_mhz == 96, "First XIP test preserves the ROM 96 MHz clock");
 
     constexpr uint32_t pll_mask = (31u << 24) | (255u << 16) | (3u << 12) | 0x83u;
@@ -69,6 +71,7 @@ bool platform_init() noexcept {
 #endif
 
     // Polling SysTick on the checked core clock. No IRQs.
+
     reg(0xe000e010) = 0;
     reg(0xe000e014) = 0xffffff;
     reg(0xe000e018) = 0;
@@ -79,6 +82,7 @@ bool platform_init() noexcept {
     if (core_mhz == 96) {
         // Mayhem boot scheme: IRC 12 MHz * 24 = 288 MHz PLL1, IDIVC /3 = 96 MHz.
         // M4 remains on IRC until PLL is locked and divider configured.
+
         constexpr uint32_t pll = (1u << 24) | (23u << 16) | (1u << 11) | (1u << 7);
 
         reg(0x40050044) = pll | 1u; // PD=1, DIRECT=1, FBSEL=0, NSEL=0.
@@ -103,6 +107,7 @@ bool platform_init() noexcept {
 #endif
 
     // RESET_ACTIVE_STATUS1: 0 means reset asserted for M0APP.
+
     return (reg(0x40053154) & (1u << 24)) == 0;
 }
 
@@ -124,6 +129,7 @@ void delay_us(uint32_t us) noexcept {
 
 bool cycle_counter_start() noexcept {
     // libopencm3 cm3/scs.h: DEMCR.TRCENA, DWT_CTRL.CYCCNTENA, DWT_CYCCNT.
+
     reg(0xe000edfc) |= 1u << 24;
     reg(0xe0001004) = 0;
     reg(0xe0001000) |= 1u;

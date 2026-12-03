@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  *
- * This file is part of PortaPack.
+ * This file is part of PortaOS.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -102,6 +102,7 @@ int dmr_ambe_decode(const uint8_t channel[9], uint8_t codec[7]) {
     b ^= dmr_ambe_scramble(da) >> 1;
 
     if (!decode24(b << 1, &db) && !decode24((b << 1) | 1u, &db)) return -1;
+
     memset(codec, 0, 7);
 
     uint64_t bits = ((uint64_t)da << 37) | ((uint64_t)db << 25) | c;

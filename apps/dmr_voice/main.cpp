@@ -1,3 +1,24 @@
+/*
+ * Copyright (C) 2026 Belousov Oleg aka R1CBU
+ *
+ * This file is part of PortaOS.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2, or (at your option)
+ * any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; see the file COPYING.  If not, write to
+ * the Free Software Foundation, Inc., 51 Franklin Street,
+ * Boston, MA 02110-1301, USA.
+ */
+
 #include "system/app_abi.hpp"
 #include "widgets/label.hpp"
 #include "widgets/button.hpp"
@@ -83,6 +104,7 @@ bool call_status(lacon::Label &label, const Call &call) noexcept {
     *out++ = '>';
     *out++ = ' ';
     number(out, call.destination);
+
     return changed_text(label, text);
 }
 
@@ -103,6 +125,7 @@ struct History {
         pending = {};
 
         // Only called after call end/reset. Skip unchanged text before calling Lacon.
+
         for (unsigned i = 0; i < 5; ++i) {
             if (!call_status(*rows[i], completed[i]))
                 return false;
@@ -124,6 +147,7 @@ struct History {
 
         // IDs may arrive in embedded LC after voice starts. Draw once when known;
         // retain later corrections in RAM until the call has ended.
+
         if (displayed)
             return true;
 
@@ -225,6 +249,7 @@ extern "C" int32_t app_entry(const portaos::app::Context *context) {
         return -2;
 
     // Geometry from lacon/examples/slider; colors use the shared Brass styles.
+
     const lacon::Part parts[] = { lacon::Part::Main, lacon::Part::Indicator, lacon::Part::Knob };
 
     for (const auto part : parts) {
@@ -239,6 +264,7 @@ extern "C" int32_t app_entry(const portaos::app::Context *context) {
 
     for (const auto side : sides) {
         // Split the original 10 px expansion in half on the integer pixel grid.
+
         const int32_t padding = side == lacon::StyleProperty::PadLeft || side == lacon::StyleProperty::PadTop ? 2 : 3;
 
         if (!slider->set_local_style(side, padding, { lacon::Part::Knob, lacon::State::Default }))
@@ -261,6 +287,7 @@ extern "C" int32_t app_entry(const portaos::app::Context *context) {
         return -2;
 
     // First synchronous LCD flush completes before codec setup or M4 Start.
+
     if (!gui.pump(gui.cookie))
         return -4;
 
@@ -298,6 +325,7 @@ extern "C" int32_t app_entry(const portaos::app::Context *context) {
 
             // M4 has not parked. Keep app RAM alive and show the snapshot;
             // Exit cannot safely unload a faulted DMA/IRQ owner.
+
             for (;;) {
                 if (!gui.pump(gui.cookie))
                     return -4;
@@ -346,6 +374,7 @@ extern "C" int32_t app_entry(const portaos::app::Context *context) {
 
         if (ready && view.action == Action::Receive) {
             // Park before initial RF setup; live tuning above keeps DMA running.
+
             if (!context->audio_volume(0) || !context->dsp_stop())
                 return -5;
 
@@ -400,5 +429,6 @@ extern "C" int32_t app_entry(const portaos::app::Context *context) {
     }
 
     // Launcher also stops/parks on every early return before reclaiming app RAM.
+
     return ready ? 0 : -5;
 }

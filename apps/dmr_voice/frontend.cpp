@@ -2,7 +2,7 @@
  * Copyright (C) 2014 Jared Boone, ShareBrained Technology, Inc.
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  *
- * This file is part of PortaPack.
+ * This file is part of PortaOS.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -39,6 +39,7 @@ constexpr int16_t Second[] = { -26, -125, -180, -275, -342, -359, -286, -90, 250
 constexpr int16_t Channel[] = { -65, -202, -151, 217, 540, 131, -857, -1050, 504, 2253, 1206, -2807, -4874, 725, 13200, 23858, 23858, 13200, 725, -4874, -2807, 1206, 2253, 504, -1050, -857, 131, 540, 217, -151, -202, -65 };
 
 // Portable definitions model the same packed instructions for host verification.
+
 constexpr uint32_t pack(int16_t lo, int16_t hi) {
     return uint16_t(lo) | (uint32_t(uint16_t(hi)) << 16);
 }
@@ -163,6 +164,7 @@ static inline Accum mac_fs4_shift(
      * For iterations where samples are shifting out of z buffer (being discarded).
      * Expect negated tap t[2] to accomodate instruction set limitations.
      */
+
     const bool negated_t2 = index & 1;
     const auto q1_i0 = z[index * 2 + 0];
     const auto i1_q0 = z[index * 2 + 1];
@@ -204,6 +206,7 @@ static inline Accum mac_fs4_shift_and_store(
      * Place new samples into z buffer.
      * Expect negated tap t[2] to accomodate instruction set limitations.
      */
+
     const bool negated_t2 = index & 1;
     const auto q1_i0 = z[decimation_factor + index * 2 + 0];
     const auto i1_q0 = z[decimation_factor + index * 2 + 1];
@@ -259,6 +262,7 @@ static inline Accum mac_fs4_shift_and_store_new_c8_samples(
      * Place new samples into z buffer.
      * Expect negated tap t[2] to accomodate instruction set limitations.
      */
+
     const bool negated_t2 = index & 1;
     const auto q1_i1_q0_i0 = in[index];
     const auto t1_t0 = t[(length - decimation_factor) / 2 + index];
@@ -291,6 +295,7 @@ static inline Accum mac_shift_and_store_new_c16_samples(
      * Place new samples into z buffer.
      * Expect negated tap t[2] to accomodate instruction set limitations.
      */
+
     const auto q0_i0 = in[index * 2 + 0];
     const auto q1_i1 = in[index * 2 + 1];
     const auto i1_i0 = pkhbt(q0_i0, q1_i1, 16);
@@ -359,12 +364,14 @@ uint32_t second8(uint32_t *z, const uint32_t *in) {
     Accum           accum;
 
     // Oldest samples are discarded.
+
     accum = mac_shift(z, t, 0, accum);
     accum = mac_shift(z, t, 1, accum);
     accum = mac_shift(z, t, 2, accum);
     accum = mac_shift(z, t, 3, accum);
 
     // Middle samples are shifted earlier in the "z" delay buffer.
+
     accum = mac_shift_and_store(z, t, 8, 0, accum);
     accum = mac_shift_and_store(z, t, 8, 1, accum);
     accum = mac_shift_and_store(z, t, 8, 2, accum);
@@ -375,6 +382,7 @@ uint32_t second8(uint32_t *z, const uint32_t *in) {
     accum = mac_shift_and_store(z, t, 8, 7, accum);
 
     // Newest samples come from "in" buffer, are copied to "z" delay buffer.
+
     accum = mac_shift_and_store_new_c16_samples(z, t, in, 8, 0, 32, accum);
     accum = mac_shift_and_store_new_c16_samples(z, t, in, 8, 1, 32, accum);
     accum = mac_shift_and_store_new_c16_samples(z, t, in, 8, 2, 32, accum);
@@ -417,6 +425,7 @@ IQ16 Frontend::process(const IQ8 *block) {
 
     // Mayhem's real channel taps are symmetric: reversed taps equal Channel.
     // Same mirrored window and eight-MAC unrolling as FIRAndDecimateComplex.
+
     for (unsigned j = 0; j < 32; j += 8) {
         channel_mac(z[j + 0], uint16_t(Channel[j + 0]), real, imag);
         channel_mac(z[j + 1], uint16_t(Channel[j + 1]), real, imag);

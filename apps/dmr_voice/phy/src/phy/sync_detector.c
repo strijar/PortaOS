@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  *
- * This file is part of PortaPack.
+ * This file is part of PortaOS.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -26,6 +26,7 @@
 static void read_symbol_window(const dmr_sync_detector_t* detector,
                                float symbols[DMR_SYNC_SYMBOL_COUNT]) {
     /* write_index points at the oldest sample once the ring is full. */
+
     for (size_t i = 0; i < DMR_SYNC_SYMBOL_COUNT; ++i) {
         const size_t offset = i * DMR_SYNC_SAMPLES_PER_SYMBOL;
         const size_t index =
@@ -42,6 +43,7 @@ static void emit_pending(dmr_sync_detector_t* detector,
 
     /* One standard sync cannot overlap another. Suppression prevents shifted
      * views of the same 24-symbol sequence from producing duplicate events. */
+
     detector->suppress_until_sample = detector->pending_last_symbol_sample +
                                       DMR_SYNC_WINDOW_SAMPLE_COUNT - 1;
     detector->peak_pending = false;
@@ -85,6 +87,7 @@ void dmr_sync_detector_process(dmr_sync_detector_t* detector,
         }
 
         float symbols[DMR_SYNC_SYMBOL_COUNT];
+
         read_symbol_window(detector, symbols);
 
         const uint32_t candidates = dmr_sync_candidates(symbols, detector->threshold);

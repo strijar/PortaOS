@@ -21,6 +21,7 @@
 
 // Adapted for PortaOS from local Mayhem fd78b3b159f108d866931038dfdb2c6832ea447f.
 // Only the pre-r6 RX initialization/gain/filter/PLL sequence is retained.
+
 #include "max2837.hpp"
 #include "rf_bus.hpp"
 
@@ -32,6 +33,7 @@ bool ready;
 
 // max2837.hpp initial_register_values plus MAX2837::init() overrides.
 // Packed explicitly; no compiler-dependent bitfields or mutable 32-word map.
+
 constexpr uint16_t initial[] = {
     0x150, // 0: rxrf_1
     0x002, // 1: rxrf_2
@@ -99,6 +101,7 @@ int32_t initialize() noexcept {
     // Distinct nonzero values reject a floating all-zero/all-one SPI input.
     // HackRF common/max2837.c skips registers 1,25,27,30,31 for readback.
     // Register 1 must not be compared even though we write its LNA setting.
+
     constexpr uint8_t verify[] = { 0, 2, 4, 5, 6, 8, 9, 14, 16, 19, 29 };
 
     for (const uint8_t address : verify) {
@@ -133,6 +136,7 @@ bool configure(uint32_t lo_hz, unsigned lna_db, unsigned vga_db) noexcept {
         return failed();
 
     // 40 MHz reference / (4/3), as in Mayhem; low fractional word commits PLL.
+
     constexpr uint8_t lna[] = { 7, 3, 6, 2, 4, 0 };
     const unsigned    band = lo_hz < 2400000000u ? 0 : lo_hz < 2500000000u ? 1
                                                    : lo_hz < 2600000000u   ? 2

@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  *
- * This file is part of PortaPack.
+ * This file is part of PortaOS.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -19,8 +19,6 @@
  * Boston, MA 02110-1301, USA.
  */
 
-// Behaviour ported from Mayhem proc_dmr_voice.cpp and dmr/voice_output.cpp,
-// fd78b3b159f108d866931038dfdb2c6832ea447f. Storage and locking are PortaOS.
 #include "pipeline.hpp"
 #include "ambe_fec.h"
 #include "vocoder/decoder.hpp"
@@ -135,7 +133,6 @@ bool Pipeline::decode(int16_t (&pcm)[160], uint32_t &generation) {
     if (dmr_ambe_decode(channel, codec) >= 0) {
         dmr_vocoder::decode(codec, pcm);
     } else {
-        // Mayhem emits one silent frame on bad FEC, preserving queued speech.
         std::memset(pcm, 0, sizeof(pcm));
         decoder_valid_ = false;
     }
@@ -171,6 +168,7 @@ void Pipeline::discontinuity() {
     reset();
 
     // Keep FIR histories, as in Mayhem; settling samples replace old history.
+
     if (settling_ < SampleRate / 500)
         settling_ = SampleRate / 500;
 }
@@ -315,7 +313,7 @@ void Pipeline::burst(const dmr_burst_t &b) {
 
         count_ += 3;
     } else
-        overflow = true; // Diagnostic only: Mayhem drops the incoming burst.
+        overflow = true;
 }
 
 }

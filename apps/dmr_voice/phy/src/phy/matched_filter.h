@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  *
- * This file is part of PortaPack.
+ * This file is part of PortaOS.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -46,6 +46,7 @@ void dmr_matched_filter_deinit(dmr_matched_filter_t* filter);
 void dmr_matched_filter_reset(dmr_matched_filter_t* filter);
 
 /* Input and output may point to the same buffer. */
+
 void dmr_matched_filter_process(dmr_matched_filter_t* filter,
                                 const float* input,
                                 size_t count,

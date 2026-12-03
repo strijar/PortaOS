@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  *
- * This file is part of PortaPack.
+ * This file is part of PortaOS.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -31,13 +31,16 @@ enum {
 };
 
 /* Decode the 8-bit CC/Data Type field protected by Golay(20,8). */
+
 int dmr_slot_type_decode(uint32_t received, unsigned int* color_code, unsigned int* data_type, unsigned int* corrected_bits);
 
 /* Extract the information bits from the interleaved BPTC payload.
  * This implementation does not correct BPTC errors; Full LC verifies RS parity. */
+
 int dmr_bptc_196_96_decode(const uint8_t encoded[25], uint8_t information[12]);
 
 /* Decode Voice Header/Terminator LC and validate masked RS(12,9) parity. */
+
 int dmr_full_lc_decode(const dmr_burst_t* burst, uint8_t lc[9], unsigned int* color_code, unsigned int* data_type);
 
 #endif

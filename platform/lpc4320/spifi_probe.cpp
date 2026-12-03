@@ -3,12 +3,14 @@
 namespace {
 
 // All instructions and literal pools stay in SRAM, including the shared loop.
+
 __attribute__((section(".ramfunc"), noinline)) uint32_t read_window(uintptr_t base, uint32_t &cycles) noexcept {
     auto *const window = reinterpret_cast<volatile const uint32_t *>(base);
     auto       &counter = *reinterpret_cast<volatile const uint32_t *>(0xe0001004);
     uint32_t    hash = 2166136261u;
 
     // Warm the 64-byte working set before measuring repeated loads.
+
     for (unsigned i = 0; i < 16; ++i)
         (void) window[i];
 

@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  *
- * This file is part of PortaPack.
+ * This file is part of PortaOS.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -35,6 +35,7 @@ typedef struct {
 } dmr_emb_t;
 
 /* Caller-owned storage avoids a separate heap allocation on the M4. */
+
 typedef struct dmr_embedded_lc_decoder {
     uint8_t raw[128];
     unsigned int state;

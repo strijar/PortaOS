@@ -3,6 +3,7 @@
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  * GPL-2.0-or-later; see licenses/GPL-2.0.txt.
  */
+
 #pragma once
 
 #include "system/dsp_abi.hpp"
@@ -12,6 +13,7 @@ namespace portaos {
 // One foreground producer, one audio IRQ consumer on M4. The producer writes
 // a whole unpublished frame with IRQs enabled, then masks IRQs for commit().
 // Reset only while audio IRQ is disabled. No application callback from IRQ.
+
 class PcmRing {
   public:
     void reset(int16_t *storage) noexcept {

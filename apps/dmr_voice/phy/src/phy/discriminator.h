@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  *
- * This file is part of PortaPack.
+ * This file is part of PortaOS.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -38,6 +38,7 @@ void dmr_discriminator_reset(dmr_discriminator_t* discriminator);
  * reset establishes phase history and produces no output. A non-finite or
  * zero sample breaks phase continuity and is otherwise ignored.
  */
+
 size_t dmr_discriminator_process(dmr_discriminator_t* discriminator,
                                  const float complex* samples,
                                  size_t count,

@@ -8,10 +8,12 @@
  * Copyright (C) 2014 Jared Boone, ShareBrained Technology.
  * See licenses/Apache-2.0.txt.
  */
+
 #include <cstdint>
 
 // Entire transition executes from SRAM0 with M0 held reset and IRQs disabled.
 // No calls or Flash data references are allowed here (including literal pools).
+
 extern "C" __attribute__((section(".ramfunc"), noinline)) bool portaos_clock_200() noexcept {
     auto *const        cgu = reinterpret_cast<volatile uint32_t *>(0x40050000);
     auto *const        scu = reinterpret_cast<volatile uint32_t *>(0x40086180);
@@ -43,6 +45,7 @@ extern "C" __attribute__((section(".ramfunc"), noinline)) bool portaos_clock_200
     asm volatile("dsb\n isb" ::: "memory");
 
     // At least 100 us at 100 MHz, exceeding UM10503's 50 us requirement.
+
     for (unsigned i = 0; i < 10000; ++i)
         asm volatile("nop");
 

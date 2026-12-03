@@ -3,6 +3,7 @@
  * Copyright (C) 2014 Jared Boone, ShareBrained Technology, Inc.
  * GPL-2.0-or-later; see licenses/GPL-2.0.txt.
  */
+
 #include "sgpio_m4.hpp"
 #include "rx_dma_m4.hpp"
 #include "rx_worker_m4.hpp"
@@ -15,6 +16,7 @@ extern "C" {
 
 // These C functions only access registers and cannot throw. Annotate the
 // boundary without changing upstream headers or disabling C++ exceptions.
+
 void sgpio_set_slice_mode(sgpio_config_t *, bool) __attribute__((nothrow));
 void sgpio_configure(sgpio_config_t *, sgpio_direction_t) __attribute__((nothrow));
 void sgpio_cpld_stream_enable(sgpio_config_t *) __attribute__((nothrow));
@@ -34,6 +36,7 @@ bool                owned;
 
 // SCU function/fast/input/no-filter, copied from the pre-r6 board pin map.
 // SGPIO12 Q_INVERT belongs to M0 RF; pre-r6 HOST_SYNC_EN is set below.
+
 struct Pin {
     uint16_t offset;
     uint8_t  function;
@@ -75,6 +78,7 @@ bool pause() noexcept {
 
 // A finite capture probe before DMA: discard samples, never publish them.
 // Two fresh exchange events exclude an inherited sticky status bit.
+
 bool capture_probe() noexcept {
     sgpio_cpld_stream_enable(&sgpio_config);
     asm volatile("dsb" ::: "memory");
@@ -102,7 +106,9 @@ bool capture_probe() noexcept {
     }
 
     sgpio_cpld_stream_disable(&sgpio_config);
+
     // Reset partial words/positions after discarding the probe samples.
+
     sgpio_configure(&sgpio_config, SGPIO_DIRECTION_RX);
 
     for (unsigned i = 0; i < 4; ++i)
@@ -116,6 +122,7 @@ int32_t prepare() noexcept {
         return -1;
 
     // Use the same IDIVC source as the established 200 MHz M4 profile.
+
     if ((reg(0x4005006c) & 0x1f000001) != 0x0e000000)
         return -7;
 
@@ -126,6 +133,7 @@ int32_t prepare() noexcept {
 
     // An enabled base with a different source can be inherited at startup.
     // Capture is idle above; select our established IDIVC with AUTOBLOCK.
+
     reg(base) = 0x0e000800;
 
     if (!(reg(branch + 4) & 1)) {
@@ -145,12 +153,14 @@ int32_t prepare() noexcept {
         return -9;
 
     // Program safe output values before routing control pins to SGPIO.
+
     reg(sgpio + 0x21c) = 0;
     reg(sgpio + 0x218) = 0;
     reg(sgpio + 0x214) = disable;
 
     // M0 has already selected Q inversion for the RF tuning. Preserve it;
     // M0 does not change RF configuration until M4 acknowledges Stop/park.
+
     sgpio_config.gpio_q_invert = &q_invert;
     sgpio_cpld_set_mixer_invert(&sgpio_config, reg(0x400f5034) != 0);
     sgpio_set_slice_mode(&sgpio_config, false);
@@ -159,11 +169,13 @@ int32_t prepare() noexcept {
     // Pre-r6 board.cpp: P4_8 GPIO5[12] input with pull-down disables
     // external synchronization. An inherited high HOST_SYNC_EN otherwise
     // gates HOST_CAPTURE until an external edge, even with DMA armed.
+
     reg(0x400f6294) = 1u << 12;     // GPIO5 CLR: latch low without changing peers.
     reg(0x400f6014) &= ~(1u << 12); // GPIO5 DIR: input.
     reg(0x40086220) = 0x1f;         // P4_8 FUNC7, EPD=1, EPUN=1 (Mayhem pre-r6).
 
     // Route DISABLE first; data bus stays input throughout the transition.
+
     reg(0x40086000 + pins[10].offset) = 0xf0 | pins[10].function;
     reg(0x40086000 + pins[11].offset) = 0xf0 | pins[11].function;
 
@@ -171,6 +183,7 @@ int32_t prepare() noexcept {
         reg(0x40086000 + pins[i].offset) = 0xf0 | pins[i].function;
 
     // No SGPIO ISR: slice H feeds the internal GPDMA request.
+
     for (unsigned i = 0; i < 4; ++i) {
         reg(sgpio + 0xf00 + i * 0x20) = 0xffff;
         reg(sgpio + 0xf10 + i * 0x20) = 0xffff;
@@ -214,6 +227,7 @@ int32_t rx_start(uint32_t *ring) noexcept {
 
     // Mayhem configures/enables the slice counters before arming DMA.
     // HOST_DISABLE stays asserted until DMA is ready to accept the stream.
+
     asm volatile("dsb" ::: "memory");
 
     const int32_t armed = rx_dma_start(ring);
@@ -222,6 +236,7 @@ int32_t rx_start(uint32_t *ring) noexcept {
         rx_worker_clear();
 
         // A failed DMA probe may still own an unfinished bus transaction.
+
         if (rx_dma_idle() && pause())
             owned = false;
 
@@ -251,6 +266,7 @@ int32_t rx_stop() noexcept {
 
     // Keep SGPIO running until DMA has completed/aborted its last AHB access.
     // Mayhem BasebandThread also disables DMA before streaming_disable().
+
     const int32_t result = rx_dma_stop();
 
     if (result)

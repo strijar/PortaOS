@@ -23,6 +23,7 @@ SECTIONS {
     .text : { @PORTAOS_XIP_FLASH_TEXT@ *(.rodata*) . = ALIGN(4); } > IMAGE
     .build_id : { __kernel_build_id = . + 16; KEEP(*(.note.gnu.build-id)) } > IMAGE
     .ARM.extab : { *(.ARM.extab*) } > IMAGE
+
     .ARM.exidx : {
         __exidx_start = .; *(.ARM.exidx*) __exidx_end = .;
     } > IMAGE
@@ -49,6 +50,7 @@ SECTIONS {
 
     __data_load = LOADADDR(.data);
     __image_end = LOADADDR(.data) + SIZEOF(.data);
+
     .bss (NOLOAD) : ALIGN(8) {
         __bss_start = .; *(.bss*) *(COMMON) . = ALIGN(8); __bss_end = .;
     } > RAM

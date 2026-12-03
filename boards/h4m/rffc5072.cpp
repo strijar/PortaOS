@@ -20,6 +20,7 @@
  */
 
 // Adapted for PortaOS from local Mayhem fd78b3b159f108d866931038dfdb2c6832ea447f.
+
 #include "rffc5072.hpp"
 #include "rf_bus.hpp"
 
@@ -30,6 +31,7 @@ namespace {
 bool ready;
 
 // Explicit packing of Mayhem default_hackrf_one; no mutable register map.
+
 constexpr uint16_t initial[] = {
     0xbefa, // 0: lf
     0x4064, // 1: xo
@@ -90,6 +92,7 @@ bool initialize() noexcept {
         return failed();
 
     // GPO1 high in both banks: !ANT_BIAS off, including while ENBL=0.
+
     if (!checked(22, initial[22]))
         return failed();
 
@@ -118,6 +121,7 @@ bool configure(uint64_t lo_hz) noexcept {
         return false;
 
     // Pre-r6 Mayhem: choose the first divider that brings VCO to >=2.7 GHz.
+
     unsigned divider = 0;
     uint64_t vco = lo_hz;
 
@@ -130,6 +134,7 @@ bool configure(uint64_t lo_hz) noexcept {
     const uint64_t n = (vco << (24 - prescaler)) / 40000000u;
 
     // Disable before changing PLL; re-enabling starts calibration.
+
     if (!checked(21, initial[21]) ||
         !checked(0, (initial[0] & ~7u) | (prescaler == 2 ? 3 : 2)) ||
         !checked(15, ((n >> 24) << 7) | (divider << 4) | (prescaler << 2)) ||

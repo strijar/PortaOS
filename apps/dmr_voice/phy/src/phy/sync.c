@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  *
- * This file is part of PortaPack.
+ * This file is part of PortaOS.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -34,6 +34,7 @@
 bool dmr_sync_word(dmr_sync_kind_t kind, uint64_t* word) {
     if (word == NULL)
         return false;
+
     if (kind == DMR_SYNC_MS_VOICE)
         *word = DMR_MS_VOICE_SYNC;
     else if (kind == DMR_SYNC_BS_VOICE)
@@ -109,6 +110,7 @@ uint32_t dmr_sync_candidates(const float observed[DMR_SYNC_SYMBOL_COUNT],
             covariance * covariance >= gate * gate * expected_energy * energy)
             mask |= 1u << kind;
     }
+
     return mask;
 }
 

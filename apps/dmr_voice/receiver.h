@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2026 Belousov Oleg aka R1CBU
  *
- * This file is part of PortaPack.
+ * This file is part of PortaOS.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -20,18 +20,24 @@
  */
 
 #pragma once
+
 #include <stddef.h>
 #include <stdint.h>
 #include "phy/include/dmr/burst.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
+
 struct dmr_phy_rx;
+
 struct dmr_phy_rx* portaos_dmr_init(void* storage, size_t size,
     void (*callback)(void*, const dmr_burst_t*), void* context);
+
 int portaos_dmr_color_code(const dmr_burst_t* burst);
 void portaos_dmr_reset(struct dmr_phy_rx* rx);
 void portaos_dmr_sample(struct dmr_phy_rx* rx, int16_t i, int16_t q);
+
 #ifdef __cplusplus
 }
 #endif

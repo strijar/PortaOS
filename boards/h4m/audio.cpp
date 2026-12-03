@@ -3,6 +3,7 @@
  * Copyright (C) 2014, 2017 Jared Boone, ShareBrained Technology, Inc.
  * GPL-2.0-or-later; see licenses/GPL-2.0.txt. No RF clocks are enabled here.
  */
+
 #include "audio.hpp"
 #include "lcd.hpp"
 #include "platform/lpc4320/platform.hpp"
@@ -136,6 +137,7 @@ bool volume(uint32_t level) noexcept {
         return false;
 
     // Both channels. Level 0 is an explicit mute, not merely low volume.
+
     if (codec == 1)
         return wm(2, 0x100 | (level ? 61 + 6 * level : 0));
 
@@ -152,6 +154,7 @@ void shutdown() noexcept {
     }
 
     // AK reset reliably mutes even after a failed I2C transaction.
+
     lcd::audio_reset(true);
     codec = 0;
 
@@ -164,6 +167,7 @@ void shutdown() noexcept {
     // CCU registers need the upstream clock. Disable the branch before its
     // base/PLL, using separate AUTO and RUN writes (UM10503 13.5.3).
     // PLL-lock failure never enabled this branch and must not access it.
+
     if (audio_clock) {
         reg(0x40052100) = 3;
         reg(0x40052100) = 2;
@@ -193,6 +197,7 @@ int32_t prepare() noexcept {
         uint8_t value = 0;
 
         // AK has no chip ID: verify a writable interface register by readback.
+
         if (ak(0, 0) && ak(5, 3) && ak_read(5, value) && value == 3)
             codec = 2;
     }
@@ -211,9 +216,11 @@ int32_t prepare() noexcept {
 
     if (codec == 1) {
         // Output only: ADC/mic/line input off, I2S slave, DAC path.
+
         ok = wm(6, 0x67) && wm(7, 2) && wm(5, 0) && wm(4, 0x12) && wm(9, 1) && volume(0);
     } else {
         // External-clock slave, same rate control as Mayhem audio::set_rate.
+
         ok = ak(1, 0) && ak(5, 3) && ak(6, 0x0b) && ak(0, 0x40) && ak(0x12, 0x80) &&
              ak(3, 0x40) && ak(4, 0) && ak(0x1d, 2) && volume(0);
         delay_ms(2);
