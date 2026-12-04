@@ -4,3 +4,6 @@
 [submodule "apps/hackrf/hackrf"]
 	path = apps/hackrf/hackrf
 	url = https://github.com/portapack-mayhem/hackrf.git
+[submodule "third_party/CMSIS-DSP"]
+	path = third_party/CMSIS-DSP
+	url = https://github.com/ARM-software/CMSIS-DSP.git

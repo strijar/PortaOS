@@ -6,6 +6,7 @@ import sys
 import wave
 import struct
 from pathlib import Path
+import cmsis_dsp
 
 root = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__)
@@ -26,6 +27,8 @@ objects = []
 sources = [root/'tools/dmr_oracle/startup.S', root/'tools/dmr_oracle/main.cpp',
             vocoder/'decoder.cpp', vocoder/'vocoder_rx.S', vocoder/'vocoder_common.S', fec/'ambe_fec.c']
 if not a.reference:
+    flags += cmsis_dsp.flags()
+    objects += cmsis_dsp.compile_objects(a.toolchain / 'arm-none-eabi-gcc', flags, out)
     if not a.skip_fixtures:
         subprocess.run([sys.executable, str(root/'tools/test_rx_dma.py'), '--toolchain', str(a.toolchain)], check=True)
         subprocess.run([sys.executable, str(root/'tools/test_dmr_frontend.py')], check=True)

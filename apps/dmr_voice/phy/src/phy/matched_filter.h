@@ -24,32 +24,22 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <dsp/filtering_functions.h>
 
 enum {
-    DMR_MATCHED_FILTER_SAMPLES_PER_SYMBOL = 4,
-    DMR_MATCHED_FILTER_DELAY_SYMBOLS = 4,
-    DMR_MATCHED_FILTER_TAP_COUNT = 33,
-    DMR_MATCHED_FILTER_GROUP_DELAY_SAMPLES = 16
+    DMR_MATCHED_FILTER_DELAY_SYMBOLS = 4
 };
 
 typedef struct {
-    const float* taps;
-    float history[41];
-    unsigned int count;
-    unsigned int head;
+    arm_fir_instance_f32 fir;
+    float                history[41];
 } dmr_matched_filter_t;
 
-bool dmr_matched_filter_init(dmr_matched_filter_t* filter);
-bool dmr_matched_filter_init_with_delay(dmr_matched_filter_t* filter,
-                                        unsigned int delay_symbols);
-void dmr_matched_filter_deinit(dmr_matched_filter_t* filter);
-void dmr_matched_filter_reset(dmr_matched_filter_t* filter);
+bool dmr_matched_filter_init_with_delay(dmr_matched_filter_t *filter, unsigned int delay_symbols);
+void dmr_matched_filter_reset(dmr_matched_filter_t *filter);
 
 /* Input and output may point to the same buffer. */
 
-void dmr_matched_filter_process(dmr_matched_filter_t* filter,
-                                const float* input,
-                                size_t count,
-                                float* output);
+void dmr_matched_filter_process(dmr_matched_filter_t *filter, const float *input, size_t count, float *output);
 
 #endif

@@ -1,0 +1,9 @@
+CMSIS-Core compiler headers (unmodified, GCC subset only).
+Source: ../x6100/x6100_base_patch/Drivers/CMSIS/Core/Include
+Source checkout: 069b480b8302a54c275f9c0ea6e786fd2d3032d4
+Arm copyright and Apache-2.0 notices retained in each header.
+License: ../../licenses/Apache-2.0.txt
+No device headers, startup or HAL are imported.
+
+869640702d811c4c63abb52206715c891a93fd03be954df5ad40d378355af3d6  Include/cmsis_compiler.h
+3d4e265d0aa42f888385ccf073666e6ebb5ec9f834760b9da27c474e177f708d  Include/cmsis_gcc.h

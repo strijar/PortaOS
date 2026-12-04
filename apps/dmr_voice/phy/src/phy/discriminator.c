@@ -22,9 +22,10 @@
 #include "phy/discriminator.h"
 
 #include <math.h>
+#include <dsp/fast_math_functions.h>
 
 #define DMR_SAMPLE_RATE_HZ 19200.0f
-#define DMR_TWO_PI 6.28318530717958647692f
+#define DMR_TWO_PI         6.28318530717958647692f
 
 static bool sample_is_valid(float complex sample) {
     const float i = crealf(sample);
@@ -33,15 +34,12 @@ static bool sample_is_valid(float complex sample) {
     return isfinite(i) && isfinite(q) && (i != 0.0f || q != 0.0f);
 }
 
-void dmr_discriminator_reset(dmr_discriminator_t* discriminator) {
+void dmr_discriminator_reset(dmr_discriminator_t *discriminator) {
     discriminator->previous = 0.0f;
     discriminator->has_previous = false;
 }
 
-size_t dmr_discriminator_process(dmr_discriminator_t* discriminator,
-                                 const float complex* samples,
-                                 size_t count,
-                                 float* frequency_hz) {
+size_t dmr_discriminator_process(dmr_discriminator_t *discriminator, const float complex *samples, size_t count, float *frequency_hz) {
     size_t produced = 0;
 
     for (size_t i = 0; i < count; ++i) {
@@ -53,7 +51,19 @@ size_t dmr_discriminator_process(dmr_discriminator_t* discriminator,
         }
 
         if (discriminator->has_previous) {
-            const float phase = cargf(current * conjf(discriminator->previous));
+            const float complex delta = current * conjf(discriminator->previous);
+            const float         real = crealf(delta);
+            const float         imag = cimagf(delta);
+            float               phase;
+
+            /* IQ16 products are finite and nonzero. Preserve libc behavior
+             * for arbitrary float inputs whose product over/underflows;
+             * CMSIS does not define an angle for (0, 0) or NaN/Inf. */
+
+            if (!isfinite(real) || !isfinite(imag) ||
+                arm_atan2_f32(imag, real, &phase) != ARM_MATH_SUCCESS)
+                phase = cargf(delta);
+
             frequency_hz[produced++] = phase * DMR_SAMPLE_RATE_HZ / DMR_TWO_PI;
         }
 

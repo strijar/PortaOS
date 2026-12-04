@@ -22,7 +22,7 @@ target_link_options(dmr_voice_dsp PRIVATE ${m4_flags} -nostdlib
     -T${CMAKE_CURRENT_SOURCE_DIR}/dsp.ld
     -Wl,--gc-sections,-z,noexecstack,-Map=${dmr_out}/dsp.map)
 
-target_link_libraries(dmr_voice_dsp PRIVATE m c gcc)
+target_link_libraries(dmr_voice_dsp PRIVATE cmsis_dsp_m4 m c gcc)
 set_target_properties(dmr_voice_dsp PROPERTIES OUTPUT_NAME dsp SUFFIX .elf
     LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/dsp.ld)
 

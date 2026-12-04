@@ -19,6 +19,8 @@ set(LACON_BUILD_EXTRA ON CACHE BOOL "" FORCE)
 set(m0_flags -mcpu=cortex-m0 -mthumb -mfloat-abi=soft)
 set(m4_flags -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard)
 
+include(cmake/cmsis-dsp.cmake)
+
 add_subdirectory(lacon EXCLUDE_FROM_ALL)
 
 foreach(target lacon lacon_extra)
